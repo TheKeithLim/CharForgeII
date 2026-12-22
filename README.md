@@ -1,7 +1,7 @@
 # Character Forge
 
 Build and play D&D 5e (2014) characters in the browser. Live at
-https://thekeithlim.github.io/CharForge/
+https://thekeithlim.github.io/CharForgeII/
 
 Characters are saved in the player's browser (localStorage, under `cfpublic.` and `cfp.` names, so this public build never reads or overwrites the friends' build at thekeithlim.github.io/CharForge/, which shares the same browser storage). With [online
 profiles](#online-profiles-supabase) set up, a player's heroes are also kept
