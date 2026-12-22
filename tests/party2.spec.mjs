@@ -346,7 +346,7 @@ test("offline, a send waits in the queue and goes once, even if the server's ans
   await cmd(a.page, "/heal bors 4");
   await a.page.waitForTimeout(800);
   expect(events(b.id)).toEqual([]);
-  expect((await storage(a.page, "cf.cloud.v2")).outbox.length).toBe(1);
+  expect((await storage(a.page, "cfp.cloud.v2")).outbox.length).toBe(1);
   // Survives a reload.
   await a.page.reload({ waitUntil: "commit" }).catch(() => {});
   await offline(a.page, false);
@@ -361,7 +361,7 @@ test("offline, a send waits in the queue and goes once, even if the server's ans
   });
   await a.page.goto(`./#/sheet/${a.id}`);
   await poll(() => events(b.id).length).toBe(1);
-  await poll(async () => (await wake(a.page), (await storage(a.page, "cf.cloud.v2")).outbox.length)).toBe(0);
+  await poll(async () => (await wake(a.page), (await storage(a.page, "cfp.cloud.v2")).outbox.length)).toBe(0);
   expect(lost).toBeGreaterThanOrEqual(2);
   await poll(async () => (await wake(b.page), hpOf(b))).toBe(7);
   await b.page.waitForTimeout(1000);
@@ -571,11 +571,11 @@ test("Give coins offline: they leave the purse, wait in the queue, and go once",
   expect(await purse(a)).toBe(aHad - 100);
   await a.page.waitForTimeout(800);
   expect(gifts(b.id)).toEqual([]);
-  expect((await storage(a.page, "cf.cloud.v2")).outbox.length).toBe(1);
+  expect((await storage(a.page, "cfp.cloud.v2")).outbox.length).toBe(1);
   await offline(a.page, false);
   await wake(a.page);
   await poll(() => gifts(b.id).length).toBe(1);
-  await poll(async () => (await wake(a.page), (await storage(a.page, "cf.cloud.v2")).outbox.length)).toBe(0);
+  await poll(async () => (await wake(a.page), (await storage(a.page, "cfp.cloud.v2")).outbox.length)).toBe(0);
   await wake(b.page);
   await toasts(b.page).getByText("Bors wants to give Mira 1 gp.").locator("..").getByRole("button", { name: "Accept" }).click();
   await poll(async () => (await wake(b.page), purse(b))).toBe(bHad + 100);

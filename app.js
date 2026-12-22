@@ -14465,7 +14465,7 @@ const cy = qy,
     multiclass: !0,
     notes: "",
   },
-  Yy = "character-forge.rules.v1";
+  Yy = "cfpublic.rules.v1";
 function Sm(n) {
   const o = n && typeof n == "object" ? n : {};
   if (o.houseRules) return Sm(o.houseRules);
@@ -22612,8 +22612,8 @@ function av(n) {
     )),
     (Qt = o));
 }
-const tv = "character-forge.characters.v1",
-  lv = "character-forge.homebrew.v1";
+const tv = "cfpublic.characters.v1",
+  lv = "cfpublic.homebrew.v1";
 const cfLoadMsgs = [],
   cfHold = {};
 function cfKeep(k, raw, what) {
@@ -22649,7 +22649,7 @@ function y0() {
 }
 let tc = typeof localStorage > "u" ? uc() : y0();
 av(tc);
-const yy = "character-forge.mode";
+const yy = "cfpublic.mode";
 function v0() {
   let n = null;
   try {
@@ -22727,7 +22727,7 @@ function b0() {
     }, []),
     m = Z.useCallback((y) => {
       try {
-        localStorage.removeItem("cf.left." + y);
+        localStorage.removeItem("cfp.left." + y);
       } catch {}
       o((N) => N.filter((x) => x.id !== y));
     }, []),
@@ -27737,7 +27737,7 @@ const sm = [
     heavy: "Heavy armor",
     shield: "Shields",
   },
-  mv = "character-forge.print.v1",
+  mv = "cfpublic.print.v1",
   // Paper defaults to A4. Settings saved before v2 stored "letter" whether or not it was picked, so drop it.
   ppSaved = () => {
     const s = JSON.parse(localStorage.getItem(mv) ?? "{}") || {};
@@ -34465,7 +34465,7 @@ function nw({ c: n, update: o, mode: u, step: c, setStep: d, openSheet: h }) {
     fsK.current = sk;
     p && (window.scrollTo({ top: 0 }), y.current?.focus({ preventScroll: !0 }));
   }, [A, p, n]);
-  const lk = "cf.left." + n.id,
+  const lk = "cfp.left." + n.id,
     ldL = () => {
       try {
         const s = JSON.parse(localStorage.getItem(lk) || "null");
@@ -34810,7 +34810,7 @@ function ow({ children: n }) {
     [h, m] = Z.useState([]),
     [b, p0] = Z.useState(() => {
       try {
-        return localStorage.getItem("cf.diceOpen") === "1";
+        return localStorage.getItem("cfp.diceOpen") === "1";
       } catch {
         return !1;
       }
@@ -34819,7 +34819,7 @@ function ow({ children: n }) {
       p0((w) => {
         const z = typeof v == "function" ? v(w) : v;
         try {
-          localStorage.setItem("cf.diceOpen", z ? "1" : "0");
+          localStorage.setItem("cfp.diceOpen", z ? "1" : "0");
         } catch {}
         return z;
       }),
@@ -39944,14 +39944,14 @@ function cfGroups(items, can) {
   return g.length > 1 ? g : g.map((x) => [null, x[1]]);
 }
 try {
-  const t0 = localStorage.getItem("cf.theme");
+  const t0 = localStorage.getItem("cfp.theme");
   (t0 === "light" || t0 === "dark") &&
     document.documentElement.setAttribute("data-theme", t0);
 } catch {}
 function CfTheme() {
   const [t, setT] = Z.useState(() => {
       try {
-        return localStorage.getItem("cf.theme") || "auto";
+        return localStorage.getItem("cfp.theme") || "auto";
       } catch {
         return "auto";
       }
@@ -39973,8 +39973,8 @@ function CfTheme() {
       setT(v);
       try {
         v === "auto"
-          ? localStorage.removeItem("cf.theme")
-          : localStorage.setItem("cf.theme", v);
+          ? localStorage.removeItem("cfp.theme")
+          : localStorage.setItem("cfp.theme", v);
       } catch {}
       v === "auto"
         ? document.documentElement.removeAttribute("data-theme")
@@ -40210,8 +40210,8 @@ function cfItems(close, items) {
 function cfSetTheme(v) {
   try {
     v === "auto"
-      ? localStorage.removeItem("cf.theme")
-      : localStorage.setItem("cf.theme", v);
+      ? localStorage.removeItem("cfp.theme")
+      : localStorage.setItem("cfp.theme", v);
   } catch {}
   v === "auto"
     ? document.documentElement.removeAttribute("data-theme")
@@ -40241,7 +40241,7 @@ function CfSeg({ value, opts, onPick, label }) {
 function CfSettings({ go, rules, mode, setMode }) {
   const [th, setTh] = Z.useState(() => {
       try {
-        return localStorage.getItem("cf.theme") || "auto";
+        return localStorage.getItem("cfp.theme") || "auto";
       } catch {
         return "auto";
       }
@@ -40535,7 +40535,7 @@ function CfStarters({ onPick, first }) {
 // same profile on another device has them too. supabase/schema.sql explains the
 // server side: no passwords, anyone can view any profile, and a character can
 // only be changed from its own profile.
-const CF_CLOUD_KEY = "cf.cloud.v2";
+const CF_CLOUD_KEY = "cfp.cloud.v2";
 // Supabase Realtime, Broadcast only: a tiny Phoenix-protocol client. Party
 // members' devices join one channel per party and send each other a "nudge"
 // when something changes, so the others sync at once instead of within 30
@@ -40625,7 +40625,7 @@ const cfCloud = (() => {
   });
   let st = (() => {
     try {
-      localStorage.removeItem("cf.cloud.v1");
+      localStorage.removeItem("cfp.cloud.v1");
       return { ...blank(), ...(JSON.parse(localStorage.getItem(CF_CLOUD_KEY)) || {}) };
     } catch {
       return blank();
@@ -42331,7 +42331,7 @@ function bj({
 function CfRail({ sp }) {
   const [tab, setTab] = Z.useState(() => {
       try {
-        return localStorage.getItem("cf.railTab") || "";
+        return localStorage.getItem("cfp.railTab") || "";
       } catch {
         return "";
       }
@@ -42346,7 +42346,7 @@ function CfRail({ sp }) {
   const pick = (v) => {
     setTab(v);
     try {
-      localStorage.setItem("cf.railTab", v);
+      localStorage.setItem("cfp.railTab", v);
     } catch {}
   };
   const tabs = [
@@ -42895,7 +42895,7 @@ function CfParty({ c }) {
 // The ally a hero's healing goes to, remembered per hero on this device.
 const cfTarget = (() => {
   const subs = new Set(),
-    k = (h) => "cf.target." + h;
+    k = (h) => "cfp.target." + h;
   return {
     get(h) {
       try {
@@ -44734,7 +44734,7 @@ function CfActs({ m, c, setPlay, casters, onEdit }) {
     }),
     [castOpen, setCastOpen] = Z.useState(() => {
       try {
-        const v = localStorage.getItem("cf.castOpen");
+        const v = localStorage.getItem("cfp.castOpen");
         return v === null ? full : v === "1";
       } catch {
         return full;
@@ -44744,7 +44744,7 @@ function CfActs({ m, c, setPlay, casters, onEdit }) {
       const v = !castOpen;
       setCastOpen(v);
       try {
-        localStorage.setItem("cf.castOpen", v ? "1" : "0");
+        localStorage.setItem("cfp.castOpen", v ? "1" : "0");
       } catch {}
     },
     feats = cfActFeats(m),
@@ -45138,7 +45138,7 @@ function Ow({
   const sp = m.spellcastings.length > 0 || m.cantrips.length > 0,
     [v0, setV0] = Z.useState(() => {
       try {
-        return localStorage.getItem("cf.playView") || "turn";
+        return localStorage.getItem("cfp.playView") || "turn";
       } catch {
         return "turn";
       }
@@ -45152,7 +45152,7 @@ function Ow({
     setV = (k) => {
       setV0(k);
       try {
-        localStorage.setItem("cf.playView", k);
+        localStorage.setItem("cfp.playView", k);
       } catch {}
     },
     sub = [
@@ -46453,7 +46453,7 @@ function cfNewPicks(before, after, skip = new Set()) {
       !(x.target && skip.has(x.target)),
   );
 }
-const cfPickStore = (id) => `cf.picks.${id}`;
+const cfPickStore = (id) => `cfp.picks.${id}`;
 function cfCarryPicks(id) {
   try {
     const v = JSON.parse(sessionStorage.getItem(cfPickStore(id)) || "[]");

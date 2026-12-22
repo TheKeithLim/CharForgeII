@@ -1,5 +1,5 @@
-export const CHARS = "character-forge.characters.v1";
-export const HOMEBREW = "character-forge.homebrew.v1";
+export const CHARS = "cfpublic.characters.v1";
+export const HOMEBREW = "cfpublic.homebrew.v1";
 
 export const PHONE = { viewport: { width: 390, height: 664 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true };
 

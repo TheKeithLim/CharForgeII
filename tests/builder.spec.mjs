@@ -145,7 +145,7 @@ test("paper sheet: Full text replaces the spell summaries on the spell page; Sho
   await page.waitForURL(/#\/build\//);
   const id = (await storage(page, CHARS))[0].id;
   // An old saved choice of "no spell page" no longer hides it.
-  await page.evaluate(() => localStorage.setItem("character-forge.print.v1", JSON.stringify({ spells: false, spellText: true })));
+  await page.evaluate(() => localStorage.setItem("cfpublic.print.v1", JSON.stringify({ spells: false, spellText: true })));
   await page.goto(`./#/print/${id}`);
   await page.reload();
   await expect(page.locator("section.pp")).toHaveCount(3);
@@ -230,7 +230,7 @@ test("paper sheet: a Cleric's spell page counts prepared spells, has no prep box
   await page.locator(".cf-starter", { hasText: "Life Cleric" }).first().click();
   await page.waitForURL(/#\/build\//);
   const id = (await storage(page, CHARS))[0].id;
-  await page.evaluate(() => localStorage.setItem("character-forge.print.v1", JSON.stringify({ spellText: false })));
+  await page.evaluate(() => localStorage.setItem("cfpublic.print.v1", JSON.stringify({ spellText: false })));
   await page.goto(`./#/print/${id}`);
   await page.reload();
   const p3 = page.locator('section.pp[aria-label="Page 3"]');
@@ -254,7 +254,7 @@ test("paper sheet page 1 matches the play sheet: skills by ability, save and ski
   await page.locator(".cf-starter", { hasText: "Life Cleric" }).first().click();
   await page.waitForURL(/#\/build\//);
   const id = (await storage(page, CHARS))[0].id;
-  await page.evaluate(() => localStorage.setItem("character-forge.print.v1", JSON.stringify({ spellText: true })));
+  await page.evaluate(() => localStorage.setItem("cfpublic.print.v1", JSON.stringify({ spellText: true })));
   await page.goto(`./#/print/${id}`);
   await page.reload();
   const p1 = page.locator('section.pp[aria-label="Page 1"]');
@@ -278,7 +278,7 @@ test("paper sheet: white pages, A4 by default, no Save ink, Notes under Equipmen
   await page.waitForURL(/#\/build\//);
   const id = (await storage(page, CHARS))[0].id;
   // An old saved setting with Letter (saved before A4 was the default) gives way to A4.
-  await page.evaluate(() => localStorage.setItem("character-forge.print.v1", JSON.stringify({ paper: "letter", inkSave: true })));
+  await page.evaluate(() => localStorage.setItem("cfpublic.print.v1", JSON.stringify({ paper: "letter", inkSave: true })));
   await page.goto(`./#/print/${id}`);
   await page.reload();
   await expect(page.locator(".print-toolbar select").last()).toHaveValue("a4");
