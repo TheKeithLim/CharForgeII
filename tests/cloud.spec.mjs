@@ -314,3 +314,25 @@ test("history copies are capped per day: site-wide, and per profile so one can't
   const lim = JSON.parse(sql("select cf_limits()"));
   expect(lim).toMatchObject({ versions_per_day: 200, versions_per_profile_day: 60, portraits: 100 });
 });
+
+test("XP and the levelling choice follow a hero to another device", async ({ browser }) => {
+  const ana = uniq("xp");
+  const a = await device(browser);
+  await useProfile(a, ana);
+  await starter(a, "Life Cleric");
+  const id = await rename(a, "Mirela");
+  await a.goto(`./#/sheet/${id}`);
+  const bar = (p) => p.getByRole("region", { name: "Experience points" });
+  await bar(a).getByRole("button", { name: "+ XP" }).click();
+  await bar(a).getByLabel("XP to add").fill("450");
+  await bar(a).getByRole("button", { name: "Add" }).click();
+  await poll(() => sql(`select data->>'xp' from cf_heroes where id = '${id}'`)).toBe("450");
+
+  const b = await device(browser);
+  await useProfile(b, ana);
+  await b.goto(`./#/sheet/${id}`);
+  await expect(bar(b)).toContainText("Ready for level 2");
+  await bar(b).getByRole("button", { name: "+ XP" }).click();
+  await bar(b).getByRole("button", { name: /^Undo/ }).click();
+  await poll(async () => (await wake(a), (await storage(a, CHARS))[0]?.xp)).toBe(0);
+});

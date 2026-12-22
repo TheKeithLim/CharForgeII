@@ -11161,3 +11161,37 @@ html:root .cf-play .cf-onway ul {
 .cf-fx-custom { display: contents; }
 .cf-fx-also { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 0.2rem 0.75rem; align-items: center; flex-basis: 100%; }
 .cf-fx-also legend { float: left; margin-right: 0.5rem; padding: 0; }
+
+/* XP: a slim row under the hero's name. Ready to level = the --ok green. */
+html:root .cf-play .cf-xp { margin: 0.4rem 0; }
+html:root .cf-play .cf-xp-row { display: flex; align-items: center; gap: 0.3rem 0.75rem; max-width: 44rem; }
+html:root .cf-play .cf-xp-n { white-space: nowrap; }
+html:root .cf-play .cf-xp-bar {
+  flex: 1 1 6rem;
+  height: 8px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  overflow: hidden;
+}
+html:root .cf-play .cf-xp-bar i { display: block; height: 100%; background: var(--brass); }
+html:root .cf-play .cf-xp.ready .cf-xp-bar i { background: var(--ok); }
+html:root .cf-play .cf-xp-to { font-size: 0.85rem; color: var(--ink-soft); white-space: nowrap; }
+html:root .cf-play .cf-xp.ready .cf-xp-to { color: var(--ok); font-weight: 700; }
+html:root .cf-play .cf-xp-form { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
+html:root .cf-play .cf-xp-form input { min-width: 0; min-height: 34px; }
+html:root .cf-play .cf-xp-form input:first-child { width: 6rem; }
+html:root .cf-play .cf-xp-form input:nth-child(2) { flex: 1 1 8rem; max-width: 24rem; }
+html:root .cf-play .cf-xp-form p { flex-basis: 100%; margin: 0; }
+html:root .cf-play .cf-xp-log { list-style: none; margin: 0.4rem 0 0; padding: 0; max-height: 11rem; overflow-y: auto; }
+html:root .cf-play .cf-xp-log li { display: flex; gap: 0.6rem; align-items: baseline; padding: 0.15rem 0; }
+html:root .cf-play .cf-xp-log b { min-width: 4rem; }
+html:root .cf-play .cf-xp-log li > span:nth-child(2) { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+html:root .cf-play .cf-xp-log .muted { white-space: nowrap; }
+html:root .cf-lvl.ready { outline: 2px solid var(--ok); outline-offset: 1px; font-weight: 700; }
+.row-fields .cf-xp-now input { width: 8rem; }
+.row-fields .cf-xp-help { flex-basis: 100%; margin: 0; }
+@media (max-width: 560px) {
+  html:root .cf-play .cf-xp-row { flex-wrap: wrap; }
+  html:root .cf-play .cf-xp-bar { order: 1; flex-basis: 100%; }
+  html:root .cf-play .cf-xp-to { margin-left: auto; }
+}

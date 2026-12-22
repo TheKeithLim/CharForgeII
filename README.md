@@ -69,6 +69,7 @@ The tests (in `tests/`) cover the things that have broken before:
   switching profiles, viewing (not changing) another profile's heroes,
   clashing edits, history and restore, deleting and restoring heroes and
   profiles, and what the public key can't do
+- XP and milestone levelling (`tests/xp.spec.mjs`)
 - parties (`tests/party.spec.mjs`): starting a party, its creator adding
   and removing heroes, another device seeing the same members and log,
   leaving, who may do what, caps, and who sees which log lines
@@ -85,6 +86,21 @@ them yourself, see that job's steps and set `CF_DB_URL`, `CF_PGRST` and
 
 GitHub runs them on every pull request and on every push to `main`
 (`.github/workflows/test.yml`), and posts a preview link on each pull request.
+
+## XP and milestone levelling
+
+Each hero levels by **XP** or by **milestone**, chosen in the builder next to
+Level. XP heroes get an XP bar on the Play sheet, with **+ XP** (or
+`/xp 450 goblin ambush`; `/xp -50` corrects a mistake), the last 20 entries,
+and Undo for the latest. When there's enough XP the Level up button says
+"Ready for level N"; heroes never level by themselves. Milestone heroes just
+use Level up when the DM says so.
+
+It's saved on the hero as `levelling`, `xp` and `xpLog`. Heroes from before
+this have none of them and count as milestone; don't fill in defaults when
+loading, or every hero would look changed and be uploaded again. A missing `xp`
+means the minimum for the hero's level. **Table rules → Levelling** only sets
+what new heroes start with.
 
 ## Online profiles (Supabase)
 

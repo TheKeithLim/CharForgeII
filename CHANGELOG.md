@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### XP and milestone levelling
+- The builder has a **Levelling** choice next to Level: XP or Milestone. It's saved on the hero, so it's the same on every device. New heroes start with XP; Table rules → Levelling can change that. Heroes made before this are milestone, as they were, until switched.
+- XP heroes have an XP bar on the Play sheet: XP so far, what the next level needs, and **+ XP** to add some (or take some off) with a note. The last 20 entries are kept and the latest can be undone. `/xp 450 goblin ambush` does the same, with or without a party.
+- With enough XP, Level up says "Ready for level 5"; it never levels by itself. After an award worth several levels it stays ready until the hero catches up. Levelling early is allowed and says how much XP is missing. Undoing a level keeps XP.
+- In the builder, XP follows the level until it's typed or earned. Switching to Milestone hides XP but keeps it.
+- The printed sheet's Experience points box shows the hero's XP, or "Milestone".
+- No database change.
+
 ### Parties (phase 3): buffs and debuffs
 - **Buff…** on an ally's card: cast your buff spells that can target others (Bless, Shield of Faith, Aid, Guidance, Heroism, Sanctuary, Resistance, Protection from Evil and Good…) on that ally and up to two more, yourself included, or send a custom effect (name, what it does, buff or debuff, duration). Also `/buff NAME SPELL [NAME2 NAME3]`, with Tab completing spells and names (`me` for yourself). Slots are spent as for healing; a concentration spell becomes what you concentrate on.
 - Effects are reminder chips ("Bless: +1d4 to attack rolls and saving throws · 1 min · Mira"), shown under Conditions on your sheet and on each hero's party card along with their conditions and concentration. Debuffs are dashed, red and marked ▼. Aid raises HP and max HP; Shield of Faith adds 2 to AC. Durations are shown, not timed.
