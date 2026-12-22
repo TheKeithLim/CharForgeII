@@ -33,7 +33,7 @@ for (const [label, opts] of [["desktop", { viewport: { width: 1280, height: 850 
 test("desktop header stays on one row, even with a long name", async ({ page }) => {
   await startHero(page);
   await page.getByLabel(/Character name/).fill("Seraphina Wintermoor of the Silver Vale");
-  const id = await page.evaluate(() => JSON.parse(localStorage.getItem("character-forge.characters.v1"))[0].id);
+  const id = await page.evaluate(() => JSON.parse(localStorage.getItem("cfpublic.characters.v1"))[0].id);
   await go(page, `#/sheet/${id}`);
   for (let w = 1300; w >= 900; w -= 50) {
     await page.setViewportSize({ width: w, height: 800 });
@@ -188,7 +188,7 @@ test("tooltips are readable in dark mode", async ({ browser }) => {
 test("the sheet lists all 18 skills grouped by ability, with a legend", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const id = await startHero(page);
-  await page.evaluate(() => localStorage.setItem("cf.skillFilter", "trained"));
+  await page.evaluate(() => localStorage.setItem("cfp.skillFilter", "trained"));
   await go(page, `#/sheet/${id}`);
   await expect(page.getByRole("radiogroup", { name: "Which skills to show" })).toHaveCount(0);
   const visible = await page.locator(".cf-colchecks .cf-sk").evaluateAll((els) => els.filter((e) => e.offsetParent).length);
@@ -321,7 +321,7 @@ test("Concentrating sits in Spellcasting; non-casters see it in Resources only w
   await go(page, `#/sheet/${fid}`);
   await expect(page.locator(".cf-conc")).toHaveCount(0);
   await page.evaluate((fid) => {
-    const k = "character-forge.characters.v1";
+    const k = "cfpublic.characters.v1";
     const cs = JSON.parse(localStorage.getItem(k));
     const c = cs.find((x) => x.id === fid);
     c.play = { ...(c.play || {}), concentration: "Potion of Growth" };
@@ -386,7 +386,7 @@ test("Play sheet: tap the portrait to upload one; no rest buttons or second HP s
   );
   await page.locator(".cf-head input[type=file]").setInputFiles({ name: "me.png", mimeType: "image/png", buffer: png });
   await expect(page.locator(".cf-head img.sheet-portrait")).toBeVisible();
-  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("character-forge.characters.v1"))[0].details.portrait);
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("cfpublic.characters.v1"))[0].details.portrait);
   expect(saved).toMatch(/^data:image\//);
   await page.close();
   const ph = await (await browser.newContext(PHONE)).newPage();
@@ -400,7 +400,7 @@ test("Diviner: Portent keeps the rolled d20s until used or a long rest", async (
   await page.setViewportSize({ width: 1280, height: 900 });
   await startHero(page, "Wizard");
   const id = await page.evaluate(() => {
-    const k = "character-forge.characters.v1";
+    const k = "cfpublic.characters.v1";
     const cs = JSON.parse(localStorage.getItem(k));
     cs[0].level = 3;
     cs[0].subclassId = "divination";
@@ -534,12 +534,12 @@ test("portraits are stored at most 600px on their longest side, small enough for
       });
     const buffer = Buffer.from(await make(type), "base64");
     const stored = () =>
-      page.evaluate(() => JSON.parse(localStorage.getItem("character-forge.characters.v1"))[0].details.portrait ?? "");
+      page.evaluate(() => JSON.parse(localStorage.getItem("cfpublic.characters.v1"))[0].details.portrait ?? "");
     const before = await stored();
     await page.locator(".cf-head input[type=file]").setInputFiles({ name, mimeType: type, buffer });
     await expect.poll(stored).not.toBe(before);
     const info = await page.evaluate(async () => {
-      const src = JSON.parse(localStorage.getItem("character-forge.characters.v1"))[0].details.portrait;
+      const src = JSON.parse(localStorage.getItem("cfpublic.characters.v1"))[0].details.portrait;
       const im = new Image();
       await new Promise((r) => ((im.onload = r), (im.src = src)));
       return { w: im.naturalWidth, h: im.naturalHeight, len: src.length };
@@ -554,7 +554,7 @@ test("max HP can be changed on the Play sheet, and set back to the calculated va
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const id = await startHero(page, "Wizard");
   await go(page, `#/sheet/${id}`);
-  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("character-forge.characters.v1"))[0]);
+  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("cfpublic.characters.v1"))[0]);
   const edit = page.getByRole("button", { name: "Change maximum HP" }).filter({ visible: true });
   const box = page.getByRole("group", { name: "Change maximum HP" });
   // Nonsense is refused.
@@ -596,7 +596,7 @@ test("level up with rolled HP: type a real die roll, or let the app roll once", 
   await page.setViewportSize({ width: 1280, height: 900 });
   const id = await startHero(page, "Wizard");
   await page.evaluate(() => {
-    const k = "character-forge.characters.v1";
+    const k = "cfpublic.characters.v1";
     const cs = JSON.parse(localStorage.getItem(k));
     cs[0].hpMethod = "rolled";
     localStorage.setItem(k, JSON.stringify(cs));
@@ -616,7 +616,7 @@ test("level up with rolled HP: type a real die roll, or let the app roll once", 
   await expect(dlg).toContainText("+6 max HP.");
   await expect(dlg.getByRole("button", { name: /Roll d6 for me/ })).toHaveCount(0);
   await finish.click();
-  const c = await page.evaluate(() => JSON.parse(localStorage.getItem("character-forge.characters.v1"))[0]);
+  const c = await page.evaluate(() => JSON.parse(localStorage.getItem("cfpublic.characters.v1"))[0]);
   expect(c.level).toBe(2);
   expect(c.hpRolls[0]).toBe(4);
   // The app's roll fills the box once; there's no reroll button.
@@ -630,7 +630,7 @@ test("level up with rolled HP: type a real die roll, or let the app roll once", 
 test("rests and 0 HP follow the rules: exhaustion, stable then hit, long rest needs 1 HP", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   const id = await startHero(page);
-  const K = "character-forge.characters.v1";
+  const K = "cfpublic.characters.v1";
   const setPlay = (play) =>
     page.evaluate(
       ([K, play]) => {
@@ -669,7 +669,7 @@ test("rests and 0 HP follow the rules: exhaustion, stable then hit, long rest ne
 test("level 20: Rage and Archdruid Wild Shape are unlimited; Sorcerous Restoration on a short rest", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await startHero(page);
-  const K = "character-forge.characters.v1";
+  const K = "cfpublic.characters.v1";
   const ids = await page.evaluate((K) => {
     const cs = JSON.parse(localStorage.getItem(K));
     const mk = (cls, sub, extra = {}) => {
@@ -704,7 +704,7 @@ test("level 20: Rage and Archdruid Wild Shape are unlimited; Sorcerous Restorati
 test("Arcane Ward: create once, absorbs damage first, recharges, Projected Ward, gone after a long rest", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await startHero(page, "Wizard");
-  const K = "character-forge.characters.v1";
+  const K = "cfpublic.characters.v1";
   await page.evaluate((K) => {
     const cs = JSON.parse(localStorage.getItem(K));
     Object.assign(cs[0], { id: "t-abj", subclassId: "abjuration", level: 6 });
@@ -754,7 +754,7 @@ test("Arcane Ward: create once, absorbs damage first, recharges, Projected Ward,
 test("Drow Magic and Infernal Legacy: once-per-long-rest spells with no slot", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await startHero(page, "Wizard");
-  const K = "character-forge.characters.v1";
+  const K = "cfpublic.characters.v1";
   await page.evaluate((K) => {
     const cs = JSON.parse(localStorage.getItem(K));
     const mk = (id, extra) => {
@@ -794,7 +794,7 @@ test("Drow Magic and Infernal Legacy: once-per-long-rest spells with no slot", a
 test("printed sheet: Portent has a write-in box per die (2 at wizard 3, 3 at 14), not tick boxes", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await startHero(page, "Wizard");
-  const K = "character-forge.characters.v1";
+  const K = "cfpublic.characters.v1";
   for (const [level, n] of [
     [3, 2],
     [14, 3],

@@ -5,7 +5,7 @@
 // files. Each time the app is opened, the worker fetches the whole set again in
 // the background. If anything changed and every file arrived, it swaps in the
 // new set and tells open tabs, which offer a Reload.
-const CACHE = "cf-v2";
+const CACHE = "cfp-v1";
 const FLAG = "./__cf-update-ready";
 const FILES = [
   "./",
@@ -46,7 +46,7 @@ self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith("cfp-") && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });

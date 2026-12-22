@@ -109,7 +109,7 @@ test("the party stays on screen offline, from the copy saved on this device", as
   await a.panel.getByRole("button", { name: "Start party" }).click();
   await expect(a.panel.getByRole("heading", { name: `Party: ${pname}` })).toBeVisible();
   // The party is saved with the sync state, so a reload offline still has it.
-  expect(await a.page.evaluate((id) => JSON.parse(localStorage.getItem("cf.cloud.v2")).party[id].p.name, a.id)).toBe(pname);
+  expect(await a.page.evaluate((id) => JSON.parse(localStorage.getItem("cfp.cloud.v2")).party[id].p.name, a.id)).toBe(pname);
   await offline(a.page, true);
   await view(a.page, "Turn");
   await view(a.page, "Story");
