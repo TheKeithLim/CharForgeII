@@ -40984,7 +40984,7 @@ const cfCloud = (() => {
     }
     const ap = { ...(play.cfApplied || {}), [ev.id]: rec };
     const keys = Object.keys(ap);
-    keys.length > 30 && keys.slice(0, keys.length - 30).forEach((k) => delete ap[k]);
+    keys.length > 100 && keys.slice(0, keys.length - 100).forEach((k) => delete ap[k]);
     return { c: { ...c, play: { ...np, cfApplied: ap } }, rec };
   }
   function reverseHP(c, evId) {
@@ -41142,7 +41142,20 @@ const cfCloud = (() => {
     }
     incoming = inc;
     fxSync(res?.fx);
+    hpSync(res?.hp);
     emit();
+  }
+  // Healing applied (on some device) that this copy of the hero has no record
+  // of: the change was lost to another device saving the hero at the same
+  // moment (the server keeps one copy). Each copy that has the record has it
+  // applied exactly once, so applying it here, once, can't count it twice.
+  function hpSync(list) {
+    if (!Array.isArray(list)) return;
+    for (const ev of list) {
+      const c = heroOf(ev.to_hero);
+      if (!c || c.play?.cfApplied?.[ev.id]) continue;
+      mut(ev.to_hero, (h) => (h.play?.cfApplied?.[ev.id] ? h : applyHP(h, ev).c));
+    }
   }
   // Put each hero's effects and kept-up buffs right against the buffs the server
   // has in force: two devices changing a hero at once can drop or revive one

@@ -835,7 +835,19 @@ begin
                             and ((x.from_hero = b.from_hero and x.to_hero = b.to_hero)
                               or (x.from_hero = b.to_hero and x.to_hero = b.from_hero)))
        order by b.id desc
-       limit 200) y), '[]'::json));
+       limit 200) y), '[]'::json),
+    -- Healing and temporary HP applied to your heroes 20 seconds to 10 minutes
+    -- ago. A device whose copy of the hero has no record of one applies it (its
+    -- change was lost when another device saved the hero at the same moment).
+    'hp', coalesce((
+    select json_agg(z order by z.id) from (
+      select e.id, e.kind, e.to_hero, e.payload, e.applied_at
+        from public.cf_events e
+        join public.cf_heroes ht on ht.id = e.to_hero and ht.profile_id = p_profile and not ht.deleted
+       where e.kind in ('heal', 'temp_hp') and e.status = 'applied'
+         and e.applied_at between now() - interval '10 minutes' and now() - interval '20 seconds'
+       order by e.id
+       limit 100) z), '[]'::json));
 end $$;
 
 -- Act on a send. Each step changes the row only if it's still in the state the

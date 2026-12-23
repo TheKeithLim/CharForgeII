@@ -585,3 +585,29 @@ test("Give coins offline: they leave the purse, wait in the queue, and go once",
   expect(await purse(a)).toBe(aHad - 100);
   expect(await purse(b)).toBe(bHad + 100);
 });
+
+test("a heal lost to another device's save at the same moment is applied again, once", async ({ browser }) => {
+  const a = await heroOn(browser, "hl-a", "Life Cleric", "Mira");
+  const b = await heroOn(browser, "hl-b", "Champion Fighter", "Bors");
+  await party(a, b);
+  await setHp(b, 2);
+  const b2 = await sameProfile(browser, b);
+  await b2.page.waitForTimeout(1200);
+  await a.page.reload();
+  await cmd(a.page, "/heal bors 5");
+  for (const x of [b, b2]) await poll(async () => (await wake(x.page), hpOf(x))).toBe(7);
+  await poll(() => dbHero(b.id).play.hp).toBe(7);
+  // Another device saves Bors at that moment from a copy without the heal, and
+  // wins: the server's copy is back at 2 HP, with no record of the heal.
+  sql(`update cf_heroes set data = jsonb_set(jsonb_set(data, '{play,hp}', '2'), '{play,cfApplied}', '{}'), rev = rev + 1, updated_at = now() where id = '${b.id}'`);
+  for (const x of [b, b2]) await poll(async () => (await wake(x.page), hpOf(x))).toBe(2);
+  // Once the heal is 20 seconds old, a device puts it back: 7 everywhere, once.
+  sql(`update cf_events set applied_at = now() - interval '1 minute' where kind = 'heal' and to_hero = '${b.id}'`);
+  for (const x of [b, b2]) await poll(async () => (await wake(x.page), hpOf(x))).toBe(7);
+  await poll(() => dbHero(b.id).play.hp).toBe(7);
+  for (let i = 0; i < 3; i++) (await wake(b.page), await wake(b2.page), await b.page.waitForTimeout(500));
+  for (const x of [b, b2]) expect(await hpOf(x)).toBe(7);
+  expect(dbHero(b.id).play.hp).toBe(7);
+  // Still one heal event, applied.
+  expect(events(b.id)).toEqual([{ kind: "heal", status: "applied", settled: true }]);
+});
