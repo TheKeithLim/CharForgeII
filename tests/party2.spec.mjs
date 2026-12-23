@@ -611,3 +611,29 @@ test("a heal lost to another device's save at the same moment is applied again, 
   // Still one heal event, applied.
   expect(events(b.id)).toEqual([{ kind: "heal", status: "applied", settled: true }]);
 });
+
+test("a buff doesn't push a recent heal out of the hero's records, so it isn't applied again", async ({ browser }) => {
+  const a = await heroOn(browser, "bt-a", "Life Cleric", "Mira");
+  const b = await heroOn(browser, "bt-b", "Champion Fighter", "Bors");
+  await party(a, b);
+  await setHp(b, 2);
+  await a.page.reload();
+  await cmd(a.page, "/heal bors 5");
+  await poll(async () => (await wake(b.page), hpOf(b))).toBe(7);
+  await poll(() => dbHero(b.id).play.hp).toBe(7);
+  // A busy ten minutes: 40 newer records besides the heal's.
+  const heal = sql(`select id from cf_events where kind = 'heal' and to_hero = '${b.id}'`);
+  sql(`update cf_heroes set data = jsonb_set(data, '{play,cfApplied}', data->'play'->'cfApplied' ||
+        (select jsonb_object_agg((${heal} + 1000 + i)::text, '{"k":"heal","g":0,"at":1}'::jsonb) from generate_series(1, 40) i)),
+        rev = rev + 1, updated_at = now() where id = '${b.id}'`);
+  const records = async () => Object.keys((await storage(b.page, CHARS)).find((c) => c.id === b.id).play.cfApplied || {});
+  await poll(async () => (await wake(b.page), (await records()).length)).toBe(41);
+  await cmd(a.page, "/buff bors bless");
+  await poll(async () => (await wake(b.page), (await storage(b.page, CHARS)).find((c) => c.id === b.id).play.effects?.length)).toBe(1);
+  expect(await records()).toHaveLength(42);
+  // Old enough for the lost-heal check to look at: still only healed once.
+  sql(`update cf_events set applied_at = now() - interval '1 minute' where id = ${heal}`);
+  for (let i = 0; i < 4; i++) (await wake(b.page), await b.page.waitForTimeout(600));
+  expect(await hpOf(b)).toBe(7);
+  expect(dbHero(b.id).play.hp).toBe(7);
+});
