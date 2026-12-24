@@ -41390,9 +41390,10 @@ const cfCloud = (() => {
     hpSync(res?.hp);
     emit();
   }
-  // Healing applied (on some device) that this copy of the hero has no record
-  // of: the change was lost to another device saving the hero at the same
-  // moment (the server keeps one copy). Each copy that has the record has it
+  // Healing applied (on some device) that no save has included and this copy of
+  // the hero has no record of: the change was lost to another device saving the
+  // hero at the same moment (the server keeps one copy), or the device that
+  // claimed it closed before saving. Each copy that has the record has it
   // applied exactly once, so applying it here, once, can't count it twice.
   function hpSync(list) {
     if (!Array.isArray(list)) return;
