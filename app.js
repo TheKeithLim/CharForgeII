@@ -41222,7 +41222,7 @@ const cfCloud = (() => {
   };
   const toast = (t) => {
     const x = { id: "t" + Date.now() + Math.random(), at: Date.now(), ...t };
-    ((toasts = [...toasts.filter((y) => !t.ev || y.ev !== t.ev), x].slice(-6)), emit());
+    ((toasts = [...toasts.filter((y) => (!t.ev || y.ev !== t.ev) && (!t.about || y.about !== t.about)), x].slice(-6)), emit());
     t.ttl && setTimeout(() => cfCloud.dropToast(x.id), t.ttl);
     return x.id;
   };
@@ -41251,6 +41251,31 @@ const cfCloud = (() => {
     const keys = Object.keys(ap);
     keys.length > 100 && keys.slice(0, keys.length - 100).forEach((k) => delete ap[k]);
     return { c: { ...c, play: { ...np, cfApplied: ap } }, rec, msg };
+  }
+  // Set or clear a condition, or end concentration, for the DM. The last change
+  // counts, so one that arrives after a newer one for the same condition is only
+  // noted as applied. msg: what changed, if anything did.
+  function applyCond(c, ev) {
+    const play = c.play || {},
+      { condition: id, on, spell } = ev.payload || {},
+      had = Array.isArray(play.conditions) ? play.conditions : [],
+      name = cfConds.find((x) => x[0] === id)?.[1];
+    let np = play,
+      msg = null;
+    if (id === "concentrating") {
+      // The table is shown at most 120 characters of the name. As with End it,
+      // fxTick then ends what the spell held, on other heroes too.
+      const s = play.concentration;
+      if (typeof s === "string" && [...s].slice(0, 120).join("") === spell) ((np = { ...play, concentration: null }), (msg = `Concentration on ${s} ended`));
+    } else if (name && !Object.entries(play.cfApplied || {}).some(([k, r]) => r?.k === "condition" && r.c === id && Number(k) > ev.id) && had.includes(id) !== !!on)
+      ((np = { ...play, conditions: on ? [...had, id] : had.filter((x) => x !== id) }), (msg = on ? name : `${name} ended`));
+    const ap = { ...(play.cfApplied || {}), [ev.id]: { k: "condition", c: id, at: Date.now() } };
+    // Keep the newest 100, and always this one: it has to be in the next save.
+    Object.keys(ap)
+      .filter((k) => k !== String(ev.id))
+      .slice(0, -99)
+      .forEach((k) => delete ap[k]);
+    return { c: { ...c, play: { ...np, cfApplied: ap } }, msg };
   }
   function reverseHP(c, evId) {
     const play = c.play,
@@ -41337,7 +41362,7 @@ const cfCloud = (() => {
     asks = res?.asks || [];
     listen();
     // Both kinds in the order they were sent, which matters at 0 HP and at full HP.
-    const tev = res?.table_events || [],
+    const tev = [...(res?.table_events || []), ...(res?.table_conditions || [])],
       evs = [...(res?.events || []), ...tev.filter((e) => e.status === "pending").map((e) => ({ ...e, dm: !0 }))].sort((a, b) => a.id - b.id);
     const inc = [],
       old = [];
@@ -41427,17 +41452,31 @@ const cfCloud = (() => {
     hpSync([...(res?.hp || []), ...tev.filter((e) => e.status === "applied")].sort((a, b) => a.id - b.id));
     emit();
   }
-  // Damage or healing from a DM's table: claim it, then change the hero.
+  // A change from a DM's table: claim it, then change the hero.
   async function takeTable(ev) {
     const r = await claim(ev.id, "apply");
     if (!r.ok) return r;
     let x;
+    if (ev.kind === "condition") {
+      mut(ev.to_hero, (c) => (x = applyCond(c, ev)).c);
+      // Shorter than for damage, and only the latest for each condition: the chips show where it stands.
+      x?.msg &&
+        toast({
+          ev: ev.id,
+          about: `${ev.to_hero} ${ev.payload.condition}`,
+          hero: ev.to_hero,
+          msg: `DM: ${x.msg}${watch === ev.to_hero ? "" : ` (${ev.to_name})`}${cfSentAgo(ev)}.`,
+          ttl: 2e4,
+        });
+      nudgeHero(ev.to_hero);
+      return r;
+    }
     mut(ev.to_hero, (c) => (x = applyHP(c, ev)).c);
     toast({ ev: ev.id, hero: ev.to_hero, msg: `${cfTableLine(ev)}.${x?.msg ? " " + x.msg : ""}`, ttl: 6e4 });
     nudgeHero(ev.to_hero);
     return r;
   }
-  // Damage or healing applied (on some device) that no save has included and this copy of
+  // Damage, healing or a condition applied (on some device) that no save has included and this copy of
   // the hero has no record of: the change was lost to another device saving the
   // hero at the same moment (the server keeps one copy), or the device that
   // claimed it closed before saving. Each copy that has the record has it
@@ -41447,7 +41486,7 @@ const cfCloud = (() => {
     for (const ev of list) {
       const c = heroOf(ev.to_hero);
       if (!c || c.play?.cfApplied?.[ev.id]) continue;
-      mut(ev.to_hero, (h) => (h.play?.cfApplied?.[ev.id] ? h : applyHP(h, ev).c));
+      mut(ev.to_hero, (h) => (h.play?.cfApplied?.[ev.id] ? h : (ev.kind === "condition" ? applyCond : applyHP)(h, ev).c));
     }
   }
   // Put each hero's effects and kept-up buffs right against the buffs the server
@@ -41889,9 +41928,9 @@ const cfWaited = (t) => {
     u = m < 60 ? "minute" : m < 48 * 60 ? "hour" : "day";
   return `${n} ${u}${n === 1 ? "" : "s"}`;
 };
+const cfSentAgo = (ev) => (Date.now() - new Date(ev.created_at).getTime() > 12e4 ? `, sent ${cfWaited(ev.created_at)} ago` : "");
 const cfTableLine = (ev) =>
-  `DM: ${ev.payload?.amount ?? "?"} ${ev.kind === "heal" ? "healing" : "damage"} to ${ev.to_name}` +
-  (Date.now() - new Date(ev.created_at).getTime() > 12e4 ? `, sent ${cfWaited(ev.created_at)} ago` : "");
+  `DM: ${ev.payload?.amount ?? "?"} ${ev.kind === "heal" ? "healing" : "damage"} to ${ev.to_name}` + cfSentAgo(ev);
 // The DM's map. Only ever this address, with a room code that looks like one.
 const cfMapUrl = (room, channel) =>
   /^[A-Z0-9-]{1,24}$/.test(room || "") ? `https://thekeithlim.github.io/BMaps/${channel === "preview" ? "preview/" : ""}#room=${room}` : null;
@@ -44329,7 +44368,7 @@ function CfPartyToasts() {
         className: "cf-tinv",
         children: [
           l.jsx("p", {
-            children: `Who sent this isn't verified: join only if you're expecting it. Joining lets this DM see ${i.hero_name}'s portrait, HP, AC, speed and darkvision, and change ${i.hero_name}'s HP, until you leave.`,
+            children: `Who sent this isn't verified: join only if you're expecting it. Joining lets this DM see ${i.hero_name}'s portrait, HP, AC, speed, darkvision, conditions and concentration, and change ${i.hero_name}'s HP and conditions, until you leave.`,
           }),
           i.at && l.jsxs("p", { children: [l.jsx("b", { children: `${i.hero_name} leaves table “${i.at}”` }), " by joining this one."] }),
           i.party &&

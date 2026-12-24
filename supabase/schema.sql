@@ -170,6 +170,8 @@ create index if not exists cf_events_to on public.cf_events (to_hero, status);
 drop index if exists public.cf_events_unsaved;
 create index if not exists cf_events_unsaved_hp on public.cf_events (to_hero, id)
   where status = 'applied' and saved_at is null and kind in ('heal', 'temp_hp', 'damage');
+create index if not exists cf_events_unsaved_cond on public.cf_events (to_hero, id)
+  where kind = 'condition' and status in ('pending', 'applied') and saved_at is null;
 create index if not exists cf_events_open on public.cf_events (status, created_at) where status = 'pending';
 
 -- Refuse party invites; and the name of the Realtime channel this profile's
@@ -257,6 +259,7 @@ create table if not exists public.cf_party_out (
 
 -- Damage and healing from a table are events too: table_id is set, from_hero
 -- isn't, and party_id is the party the hero was in, if any (for its log).
+-- So are conditions (kind 'condition'), which have no party_id and no log line.
 alter table public.cf_events add column if not exists table_id uuid references public.cf_tables (id) on delete cascade;
 alter table public.cf_events alter column party_id drop not null;
 alter table public.cf_events drop constraint if exists cf_events_home_check;
@@ -519,6 +522,16 @@ begin
   update public.cf_events set saved_at = now()
    where to_hero = p_id and status = 'applied' and saved_at is null and kind in ('heal', 'temp_hp', 'damage')
      and p_data->'play'->'cfApplied' ? id::text;
+  -- Conditions too, and an earlier change to the same condition that was lost:
+  -- the last one counts.
+  update public.cf_events e set saved_at = now()
+   where to_hero = p_id and status = 'applied' and saved_at is null and kind = 'condition'
+     and (p_data->'play'->'cfApplied' ? id::text
+          or (e.payload->>'condition' <> 'concentrating' and exists (
+                select 1 from public.cf_events n
+                 where n.to_hero = p_id and n.kind = 'condition' and n.status = 'applied' and n.id > e.id
+                   and n.payload->>'condition' = e.payload->>'condition'
+                   and p_data->'play'->'cfApplied' ? n.id::text)));
   return json_build_object('ok', true, 'rev', r);
 end $$;
 
@@ -1053,7 +1066,8 @@ language sql security definer set search_path = public, pg_temp as $$
        for no key update of i skip locked);
 $$;
 
--- Pending sends older than 24 hours expire, a DM table's after 14 days, and
+-- Pending sends older than 24 hours expire, a DM table's HP changes after 14 days
+-- (its conditions after 24 hours, like the rest), and
 -- invites after 12 hours. Called by every send function, so it doesn't wait for
 -- the nightly clean-up.
 create or replace function public.cf_expire() returns void
@@ -1061,7 +1075,7 @@ language sql security definer set search_path = public, pg_temp as $$
   update public.cf_events set status = 'expired', resolved_at = now(),
          settled_at = case when kind = 'give' then null else now() end
    where status = 'pending' and kind <> 'buff_end'
-     and created_at < now() - case when table_id is null then interval '24 hours' else interval '14 days' end;
+     and created_at < now() - case when table_id is null or kind = 'condition' then interval '24 hours' else interval '14 days' end;
   update public.cf_invites set status = 'expired', resolved_at = now()
    where status = 'pending' and created_at < now() - interval '12 hours';
   select public.cf_table_expire();
@@ -1166,7 +1180,7 @@ end $$;
 -- the app can listen for nudges, and invites waiting for your answer.
 -- What comes from DM tables is under its own names, so that versions of the app
 -- that don't know about damage never see it: tables (where your heroes are),
--- table_invites, table_events, asks (heroes wanting to join a party you run)
+-- table_invites, table_events (HP), table_conditions, asks (heroes wanting to join a party you run)
 -- and blocked (tables you take no invites from).
 create or replace function public.cf_inbox(p_profile uuid) returns json
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -1222,8 +1236,21 @@ begin
         from public.cf_events e
         join public.cf_heroes h on h.id = e.to_hero and h.profile_id = p_profile and not h.deleted
         join public.cf_tables t on t.id = e.table_id
-       where e.status = 'pending'
-          or (e.status = 'applied' and e.saved_at is null and e.applied_at < now() - interval '20 seconds')
+       where e.kind in ('damage', 'heal')
+         and (e.status = 'pending'
+              or (e.status = 'applied' and e.saved_at is null and e.applied_at < now() - interval '20 seconds'))
+       order by e.id
+       limit 100) x), '[]'::json),
+    -- The same for conditions, which are dropped after 24 hours.
+    'table_conditions', coalesce((
+    select json_agg(x order by x.id) from (
+      select e.id, e.kind, e.status, e.to_hero, coalesce(nullif(btrim(h.data->>'name'), ''), 'An unnamed hero') as to_name,
+             e.payload, t.name as table, e.created_at
+        from public.cf_heroes h
+        cross join lateral public.cf_cond_waiting(h.id) e
+        join public.cf_tables t on t.id = e.table_id
+       where h.profile_id = p_profile and not h.deleted
+         and (e.status = 'pending' or e.applied_at < now() - interval '20 seconds')
        order by e.id
        limit 100) x), '[]'::json),
     'asks', coalesce((
@@ -1316,7 +1343,7 @@ begin
   perform public.cf_live(p_profile);
   perform public.cf_tick(p_profile);
   perform public.cf_expire();
-  select * into e from public.cf_events where id = p_event and kind in ('heal', 'temp_hp', 'give', 'buff', 'buff_end', 'damage') for no key update;
+  select * into e from public.cf_events where id = p_event and kind in ('heal', 'temp_hp', 'give', 'buff', 'buff_end', 'damage', 'condition') for no key update;
   if not found then raise exception 'cf:no-event' using errcode = 'P0001'; end if;
   select profile_id into tp from public.cf_heroes where id = e.to_hero;
   select profile_id into fp from public.cf_heroes where id = e.from_hero;
@@ -1401,14 +1428,31 @@ language sql stable security definer set search_path = public, pg_temp as $$
      and (status = 'pending' or (status = 'applied' and saved_at is null));
 $$;
 
+-- The conditions a DM table can read and change, in the sheet's order.
+create or replace function public.cf_cond_ids() returns text[]
+language sql immutable as $$
+  select array['prone', 'poisoned', 'grappled', 'frightened', 'restrained', 'blinded', 'charmed', 'deafened', 'invisible',
+               'incapacitated', 'stunned', 'paralyzed', 'petrified', 'unconscious'];
+$$;
+
+-- The same as cf_hp_waiting for conditions: they wait at most 24 hours, picked up or not.
+create or replace function public.cf_cond_waiting(p_hero text) returns setof public.cf_events
+language sql stable security definer set search_path = public, pg_temp as $$
+  select * from public.cf_events
+   where to_hero = p_hero and kind = 'condition' and status in ('pending', 'applied') and saved_at is null
+     and created_at > now() - interval '24 hours';
+$$;
+
 -- A hero as its table sees it. "now" is the saved HP with every waiting change
 -- applied in order, as the app does: damage takes the Arcane Ward, then
 -- temporary HP, then HP; healing stops at the maximum; the higher temporary HP
--- is kept.
+-- is kept. Its conditions and concentration are the saved ones with the waiting
+-- changes to them applied in order.
 create or replace function public.cf_table_hero(p_hero text) returns json
 language plpgsql stable security definer set search_path = public, pg_temp as $$
 declare h public.cf_heroes; e public.cf_events; pl jsonb; su jsonb; pic text;
   mx int; hp int; tmp int; wd int; hp0 int; tmp0 int; wd0 int; a int; x int;
+  cs0 text[]; cs text[]; sp0 text; sp text; cn text;
 begin
   select * into h from public.cf_heroes where id = p_hero;
   pl := h.data->'play'; su := h.data->'cfSum'; pic := h.data->'details'->>'portrait';
@@ -1431,12 +1475,28 @@ begin
       tmp := greatest(tmp, a);
     end if;
   end loop;
+  cs0 := array(select c from unnest(public.cf_cond_ids()) c
+                where jsonb_typeof(pl->'conditions') = 'array' and pl->'conditions' ? c);
+  sp0 := case when jsonb_typeof(pl->'concentration') = 'string' and btrim(pl->>'concentration') <> ''
+              then left(pl->>'concentration', 120) end;
+  cs := cs0; sp := sp0;
+  for e in select * from public.cf_cond_waiting(p_hero) order by id loop
+    cn := e.payload->>'condition';
+    if cn = 'concentrating' then
+      if sp = e.payload->>'spell' then sp := null; end if;
+    else
+      cs := array_remove(cs, cn);
+      if e.payload->'on' = 'true'::jsonb then cs := cs || cn; end if;
+    end if;
+  end loop;
+  cs := array(select c from unnest(public.cf_cond_ids()) c where c = any(cs));
   return json_build_object('id', h.id, 'name', coalesce(nullif(btrim(h.data->>'name'), ''), 'An unnamed hero'),
     'portrait', case when pic like 'cfimg:%' then substr(pic, 7) end,
     'joined_at', (select joined_at from public.cf_table_members where hero_id = p_hero), 'updated_at', h.updated_at,
     'hp', hp0, 'temp', tmp0, 'ward', wd0, 'max', mx, 'ac', public.cf_num(su->'ac'),
     'speed', public.cf_num(su->'speed'), 'darkvision', public.cf_num(su->'darkvision'),
-    'now', json_build_object('hp', hp, 'temp', tmp, 'ward', wd));
+    'conditions', to_json(cs0), 'exhaustion', least(greatest(coalesce(public.cf_num(pl->'exhaustion'), 0), 0), 6), 'concentration', sp0,
+    'now', json_build_object('hp', hp, 'temp', tmp, 'ward', wd, 'conditions', to_json(cs), 'concentration', sp));
 end $$;
 
 -- All a table sees, as of one moment. It must stay one "stable" function called
@@ -1473,6 +1533,12 @@ language sql stable security definer set search_path = public, pg_temp as $$
                'from', case when e.table_id is null then 'player' else 'dm' end,
                'key', case when e.table_id = t.id then e.client_key end, 'created_at', e.created_at) order by e.id)
         from public.cf_table_members m cross join lateral public.cf_hp_waiting(m.hero_id) e
+       where m.table_id = t.id), '[]'::json),
+    -- Apart from "waiting", which is HP only.
+    'waiting_conditions', coalesce((
+      select json_agg(json_build_object('id', e.id, 'hero', e.to_hero, 'condition', e.payload->>'condition', 'on', e.payload->'on',
+               'key', case when e.table_id = t.id then e.client_key end, 'created_at', e.created_at) order by e.id)
+        from public.cf_table_members m cross join lateral public.cf_cond_waiting(m.hero_id) e
        where m.table_id = t.id), '[]'::json))
   from public.cf_tables t where t.id = p_table;
 $$;
@@ -1866,10 +1932,12 @@ begin
                       where m.table_id = t.id and h.data->'details'->>'portrait' like 'cfimg:%')), '{}'::json);
 end $$;
 
--- Damage or heal a hero at the table. p_event_key is the map's own id for the
--- change: sending it again returns the first one.
-create or replace function public.cf_table_hp(p_key text default null, p_hero text default null, p_kind text default null,
-                                              p_amount jsonb default null, p_event_key text default null) returns json
+-- Store a change to a hero at the table for its devices to apply, for the two
+-- functions below. p_ok: whether the payload is one the caller allows.
+-- p_event_key is the map's own id for the change: sending it again returns the
+-- first one.
+create or replace function public.cf_table_event(p_key text, p_hero text, p_kind text, p_payload jsonb, p_ok boolean,
+                                                 p_event_key text) returns json
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare t public.cf_tables := public.cf_table_of(p_key); e public.cf_events; r json;
 begin
@@ -1879,10 +1947,7 @@ begin
   if e.id is null then
     r := public.cf_table_tick(t.id, 'hp');
     if r is not null then return r; end if;
-    if coalesce(p_kind, '') not in ('damage', 'heal') or jsonb_typeof(p_amount) is distinct from 'number'
-       or p_amount::text !~ '^[1-9][0-9]{0,2}$' then
-      return public.cf_err('cf:bad-payload');
-    end if;
+    if p_ok is not true then return public.cf_err('cf:bad-payload'); end if;
     -- Held until this is stored, so a hero leaving now drops it too.
     perform 1 from public.cf_table_members where hero_id = p_hero and table_id = t.id for share;
     if not found then return public.cf_err('cf:not-joined'); end if;
@@ -1892,9 +1957,10 @@ begin
          >= (public.cf_limits()->>'events_per_table_day')::int then
       return public.cf_err('cf:full');
     end if;
+    -- A condition has no party: it isn't in the party's log.
     insert into public.cf_events (party_id, table_id, to_hero, kind, payload, status, client_key)
-    values ((select party_id from public.cf_party_members where hero_id = p_hero), t.id, p_hero, p_kind,
-            jsonb_build_object('amount', p_amount), 'pending', p_event_key)
+    values (case when p_kind <> 'condition' then (select party_id from public.cf_party_members where hero_id = p_hero) end,
+            t.id, p_hero, p_kind, p_payload, 'pending', p_event_key)
     on conflict (table_id, client_key) where table_id is not null do nothing
     returning * into e;
     if e.id is not null then
@@ -1904,9 +1970,33 @@ begin
       select * into e from public.cf_events where table_id = t.id and client_key = p_event_key;
     end if;
   end if;
-  if (e.to_hero, e.kind, e.payload->'amount') is distinct from (p_hero, p_kind, p_amount) then return public.cf_err('cf:bad-payload'); end if;
+  if (e.to_hero, e.kind, e.payload) is distinct from (p_hero, p_kind, p_payload) then return public.cf_err('cf:bad-payload'); end if;
   return json_build_object('id', e.id, 'status', case e.status when 'pending' then 'waiting' else e.status end);
 end $$;
+
+-- Damage or heal a hero at the table.
+create or replace function public.cf_table_hp(p_key text default null, p_hero text default null, p_kind text default null,
+                                              p_amount jsonb default null, p_event_key text default null) returns json
+language sql security definer set search_path = public, pg_temp as $$
+  select public.cf_table_event(p_key, p_hero, p_kind, jsonb_build_object('amount', p_amount),
+    coalesce(p_kind, '') in ('damage', 'heal') and jsonb_typeof(p_amount) = 'number' and p_amount::text ~ '^[1-9][0-9]{0,2}$',
+    p_event_key);
+$$;
+
+-- Set or clear a condition on a hero at the table (p_on true or false), or end
+-- its concentration: p_condition 'concentrating', p_on false, and p_spell the
+-- spell as cf_table_read gave it.
+create or replace function public.cf_table_condition(p_key text default null, p_hero text default null, p_condition text default null,
+                                                     p_on jsonb default null, p_event_key text default null,
+                                                     p_spell text default null) returns json
+language sql security definer set search_path = public, pg_temp as $$
+  select public.cf_table_event(p_key, p_hero, 'condition',
+    jsonb_build_object('condition', p_condition, 'on', p_on) || case when p_spell is null then '{}'::jsonb else jsonb_build_object('spell', p_spell) end,
+    case when p_condition = 'concentrating'
+         then p_on = 'false'::jsonb and btrim(coalesce(p_spell, '')) <> '' and char_length(p_spell) <= 120
+         else p_condition = any(public.cf_cond_ids()) and jsonb_typeof(p_on) = 'boolean' and p_spell is null end,
+    p_event_key);
+$$;
 
 -- Maintenance: run by the database (scheduled below), never by the website --
 
@@ -1956,7 +2046,8 @@ revoke execute on function public.cf_tick(uuid, text), public.cf_nudge(text), pu
   public.cf_party_drop(text, text, text, jsonb), public.cf_party_on_hero(), public.cf_party_on_profile(),
   public.cf_expire(), public.cf_table_expire(uuid), public.cf_invites_waiting(text), public.cf_table_drop(text, boolean),
   public.cf_err(text), public.cf_num(jsonb), public.cf_table_of(text), public.cf_table_newkey(), public.cf_table_tick(uuid, text),
-  public.cf_hp_waiting(text), public.cf_table_hero(text), public.cf_table_json(uuid), public.cf_table_room_ok(text, text),
+  public.cf_hp_waiting(text), public.cf_cond_ids(), public.cf_cond_waiting(text),
+  public.cf_table_event(text, text, text, jsonb, boolean, text), public.cf_table_hero(text), public.cf_table_json(uuid), public.cf_table_room_ok(text, text),
   public.cf_table_seat(uuid, text, boolean, boolean), public.cf_table_adopt(uuid, uuid, boolean), public.cf_table_ask(uuid, text, uuid)
   from public, anon, authenticated;
 drop function if exists public.cf_party_close_empty(uuid);
@@ -1981,6 +2072,7 @@ grant execute on function
   public.cf_table_room(text, text, text), public.cf_table_close_room(text),
   public.cf_table_invite(text, text, text, jsonb, jsonb), public.cf_table_remove(text, text), public.cf_table_party(text, text),
   public.cf_table_portraits(text, jsonb), public.cf_table_hp(text, text, text, jsonb, text),
+  public.cf_table_condition(text, text, text, jsonb, text, text),
   public.cf_table_answer(uuid, bigint, boolean, boolean, boolean), public.cf_table_leave(uuid, text),
   public.cf_table_block(uuid, uuid, boolean), public.cf_table_start_party(uuid, text, text), public.cf_party_approve(uuid, bigint, boolean)
   to anon, authenticated;
