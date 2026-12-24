@@ -40869,6 +40869,8 @@ const cfCloud = (() => {
     // Sends to party members not yet accepted by the server, and the event id of
     // each one sent (by its key), for Undo. Both survive a reload.
     outbox: [], sentIds: {}, parties: [],
+    // The DM tables this profile's heroes are at, and the ones it blocked.
+    tables: [], blocked: null,
   });
   let st = (() => {
     try {
@@ -40889,7 +40891,11 @@ const cfCloud = (() => {
     watch = null,
     toasts = [],
     incoming = [],
-    invites = [];
+    invites = [],
+    tinv = [],
+    asks = [],
+    late = []; // table changes over a day old: the player decides
+  const clear = () => (invites = tinv = asks = late = []);
   const subs = new Set();
   const save = () => {
     try {
@@ -40914,6 +40920,9 @@ const cfCloud = (() => {
     "cf:invites-off": "That player isn't taking party invites.",
     "cf:invites-full": "That hero already has 5 invites waiting. Try again once their player has answered some.",
     "cf:no-invite": "That invite has expired or was taken back.",
+    "cf:no-table": "This hero isn't at that table any more.",
+    "cf:table-full": "That table is full (20 heroes).",
+    "cf:table-party": "This table already has a party.",
     "cf:bad-name": "Give the party a name (up to 40 characters).",
     offline: "Offline. Changes are saved on this device and will sync when you're back online.",
   };
@@ -40983,11 +40992,11 @@ const cfCloud = (() => {
       go();
     });
   // The copy sent to the server: portraits are stored once and referred to by hash.
-  // What party members see of this hero without loading all of it.
+  // What party members and a DM's table see of this hero without loading all of it.
   const sum = (c) => {
     try {
       const m = hl(c);
-      return { max: m.maxHp.value, ac: m.ac.value };
+      return { max: m.maxHp.value, ac: m.ac.value, speed: m.speed.value, darkvision: m.darkvision };
     } catch {
       return void 0;
     }
@@ -41226,8 +41235,12 @@ const cfCloud = (() => {
       mx = maxOf(c),
       amt = Math.max(0, Math.floor(Number(ev.payload?.amount) || 0));
     const rec = { k: ev.kind, at: Date.now() };
-    let np;
-    if (ev.kind === "heal") {
+    let np, msg;
+    if (ev.kind === "damage") {
+      // The same as typing it and pressing Damage.
+      const r = Ry({ ...play, temp: play.temp || 0 }, amt, mx);
+      ((np = r.play), (msg = r.message));
+    } else if (ev.kind === "heal") {
       const before = Kn(play, mx);
       np = jv(play, amt, mx).play;
       rec.g = Kn(np, mx) - before;
@@ -41237,7 +41250,7 @@ const cfCloud = (() => {
     const ap = { ...(play.cfApplied || {}), [ev.id]: rec };
     const keys = Object.keys(ap);
     keys.length > 100 && keys.slice(0, keys.length - 100).forEach((k) => delete ap[k]);
-    return { c: { ...c, play: { ...np, cfApplied: ap } }, rec };
+    return { c: { ...c, play: { ...np, cfApplied: ap } }, rec, msg };
   }
   function reverseHP(c, evId) {
     const play = c.play,
@@ -41317,11 +41330,22 @@ const cfCloud = (() => {
     st.topic = res?.topic || null;
     st.invOff = !!res?.invites_off;
     invites = res?.invites || [];
+    // DM tables; an older database sends none of these.
+    st.tables = res?.tables || [];
+    st.blocked = res?.blocked || null;
+    tinv = res?.table_invites || [];
+    asks = res?.asks || [];
     listen();
-    const evs = res?.events || [];
-    const inc = [];
+    // Both kinds in the order they were sent, which matters at 0 HP and at full HP.
+    const tev = res?.table_events || [],
+      evs = [...(res?.events || []), ...tev.filter((e) => e.status === "pending").map((e) => ({ ...e, dm: !0 }))].sort((a, b) => a.id - b.id);
+    const inc = [],
+      old = [];
     for (const ev of evs) {
-      if (ev.to_me && ev.status === "pending" && (ev.kind === "heal" || ev.kind === "temp_hp")) {
+      if (ev.dm) {
+        if (!heroOf(ev.to_hero)) continue; // not on this device yet: another sync will have it
+        ev.late ? old.push(ev) : await takeTable(ev);
+      } else if (ev.to_me && ev.status === "pending" && (ev.kind === "heal" || ev.kind === "temp_hp")) {
         if (!heroOf(ev.to_hero)) continue; // not on this device yet: another sync will have it
         const r = await claim(ev.id, "apply");
         if (!r.ok) continue;
@@ -41398,12 +41422,22 @@ const cfCloud = (() => {
         });
       }
     }
-    incoming = inc;
+    ((incoming = inc), (late = old));
     fxSync(res?.fx);
-    hpSync(res?.hp);
+    hpSync([...(res?.hp || []), ...tev.filter((e) => e.status === "applied")].sort((a, b) => a.id - b.id));
     emit();
   }
-  // Healing applied (on some device) that no save has included and this copy of
+  // Damage or healing from a DM's table: claim it, then change the hero.
+  async function takeTable(ev) {
+    const r = await claim(ev.id, "apply");
+    if (!r.ok) return r;
+    let x;
+    mut(ev.to_hero, (c) => (x = applyHP(c, ev)).c);
+    toast({ ev: ev.id, hero: ev.to_hero, msg: `${cfTableLine(ev)}.${x?.msg ? " " + x.msg : ""}`, ttl: 6e4 });
+    nudgeHero(ev.to_hero);
+    return r;
+  }
+  // Damage or healing applied (on some device) that no save has included and this copy of
   // the hero has no record of: the change was lost to another device saving the
   // hero at the same moment (the server keeps one copy), or the device that
   // claimed it closed before saving. Each copy that has the record has it
@@ -41525,7 +41559,7 @@ const cfCloud = (() => {
     configured: () => !!cfg(),
     localCount: () => (get ? get().length : 0),
     on: (f) => (subs.add(f), () => subs.delete(f)),
-    view: () => ({ profile: st.profile, at: st.at, err, busy: !!busy, notes, toasts, incoming, invites, canInvite: st.inv, invitesOff: !!st.invOff, outbox: st.outbox }),
+    view: () => ({ profile: st.profile, at: st.at, err, busy: !!busy, notes, toasts, incoming, invites, tableInvites: tinv, asks, late, blocked: st.blocked, canInvite: st.inv, invitesOff: !!st.invOff, outbox: st.outbox }),
     me,
     bind(g, s) {
       ((get = g), (set = s), kick(500));
@@ -41556,7 +41590,7 @@ const cfCloud = (() => {
           hold = !1;
         }
       }
-      ((st = { ...blank(), profile: { id: p.id, name: p.name } }), (invites = []), (err = null), save(), emit());
+      ((st = { ...blank(), profile: { id: p.id, name: p.name } }), clear(), (err = null), save(), emit());
       await sync();
     },
     async create(name) {
@@ -41570,7 +41604,7 @@ const cfCloud = (() => {
     },
     // Stop using the profile here. Its heroes stay on this device, unsynced.
     async leave() {
-      (await settle().catch(() => {}), (st = blank()), (invites = []), (err = null), listen(), save(), emit());
+      (await settle().catch(() => {}), (st = blank()), clear(), (err = null), listen(), save(), emit());
     },
     // Delete the profile in use, with its heroes (restorable for 30 days).
     async removeProfile() {
@@ -41582,7 +41616,7 @@ const cfCloud = (() => {
       } finally {
         hold = !1;
       }
-      ((st = blank()), (invites = []), listen(), save(), emit());
+      ((st = blank()), clear(), listen(), save(), emit());
     },
     restoreProfile: (id) => api("cf_restore_profile", { p_profile: id }),
     // The party panel: which hero is on screen, its cached party, and actions.
@@ -41778,6 +41812,45 @@ const cfCloud = (() => {
       await partyLoad(h);
     },
     leaveParty: (h) => partyAct(h, "cf_party_leave", {}),
+    // DM tables: where a hero is, answering an invite, leaving, blocking.
+    tableOf: (h) => (me() && (st.tables || []).find((t) => t.hero === h)) || null,
+    async answerTable(i, yes, sw) {
+      try {
+        const r = await api("cf_table_answer", { p_profile: me(), p_invite: i.id, p_accept: yes, p_move: !!i.at, p_switch: !!sw });
+        if (r?.table && !r.ok) {
+          kick(150);
+          throw new Error(`${i.hero_name} is at table “${r.table}” now. Look at the invite again, then answer it.`);
+        }
+      } catch (e) {
+        e.code === "cf:no-invite" && kick(4000);
+        throw e;
+      }
+      ((tinv = tinv.filter((x) => x.id !== i.id)), emit());
+      if (!yes) return;
+      await inboxTick().catch(() => {});
+      mine(i.hero) && (await partyLoad(i.hero).catch(() => {}));
+      kick(150);
+    },
+    async blockTable(id, on) {
+      await api("cf_table_block", { p_profile: me(), p_table: id, p_on: on });
+      await inboxTick();
+    },
+    async leaveTable(h) {
+      await api("cf_table_leave", { p_profile: me(), p_hero: h });
+      ((st.tables = st.tables.filter((t) => t.hero !== h)), (late = late.filter((e) => e.to_hero !== h)), save(), emit(), kick(150));
+    },
+    startTableParty: (h, name) => partyAct(h, "cf_table_start_party", { p_name: name }).finally(() => kick(150)),
+    async answerAsk(a, yes) {
+      await api("cf_party_approve", { p_profile: me(), p_ask: a.id, p_yes: yes });
+      ((asks = asks.filter((x) => x.id !== a.id)), emit(), kick(150));
+      watch && mine(watch) && (await partyLoad(watch).catch(() => {}));
+    },
+    // A table change over a day old: apply it now, or let it go.
+    async answerLate(ev, yes) {
+      const r = yes ? await takeTable(ev) : await claim(ev.id, "decline");
+      if (r.err) throw r.err;
+      ((late = late.filter((x) => x.id !== ev.id)), emit(), kick(300));
+    },
     // Another profile's heroes, to view (not saved on this device).
     async others(id) {
       const list = (await api("cf_profile_heroes", { p_profile: id })) || [];
@@ -41809,6 +41882,19 @@ const cfAgo = (t) => {
   const s = Math.round((Date.now() - t) / 1000);
   return s < 45 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : new Date(t).toLocaleString();
 };
+// How long ago, for a change from a DM's table that waited: "3 hours".
+const cfWaited = (t) => {
+  const m = Math.round((Date.now() - new Date(t).getTime()) / 6e4),
+    n = m < 60 ? m : m < 48 * 60 ? Math.round(m / 60) : Math.round(m / 1440),
+    u = m < 60 ? "minute" : m < 48 * 60 ? "hour" : "day";
+  return `${n} ${u}${n === 1 ? "" : "s"}`;
+};
+const cfTableLine = (ev) =>
+  `DM: ${ev.payload?.amount ?? "?"} ${ev.kind === "heal" ? "healing" : "damage"} to ${ev.to_name}` +
+  (Date.now() - new Date(ev.created_at).getTime() > 12e4 ? `, sent ${cfWaited(ev.created_at)} ago` : "");
+// The DM's map. Only ever this address, with a room code that looks like one.
+const cfMapUrl = (room, channel) =>
+  /^[A-Z0-9-]{1,24}$/.test(room || "") ? `https://thekeithlim.github.io/BMaps/${channel === "preview" ? "preview/" : ""}#room=${room}` : null;
 const cfHistOpen = (id, name) => window.dispatchEvent(new CustomEvent("cf-hist-open", { detail: { id, name } }));
 // Home page line: which profile this device uses, or an invitation to pick one.
 // Header button: the profile this device uses, always in view.
@@ -42100,7 +42186,36 @@ function CfProfilesPage({ onBack }) {
                       },
                     }),
                     l.jsxs("span", {
-                      children: [l.jsx("b", { children: "Invites off" }), l.jsx("span", { className: "muted small", children: " Nobody can invite this profile's heroes to a party." })],
+                      children: [l.jsx("b", { children: "Invites off" }), l.jsx("span", { className: "muted small", children: " Nobody can invite this profile's heroes to a party or a DM's table." })],
+                    }),
+                  ],
+                }),
+              v.blocked?.length > 0 &&
+                l.jsxs("div", {
+                  className: "cf-blocked",
+                  children: [
+                    l.jsx("b", { id: "cf-blocked", children: "Blocked tables" }),
+                    l.jsx("ul", {
+                      "aria-labelledby": "cf-blocked",
+                      children: v.blocked.map((t) =>
+                        l.jsxs(
+                          "li",
+                          {
+                            children: [
+                              l.jsx("span", { children: t.name }),
+                              l.jsx("button", {
+                                type: "button",
+                                className: "btn small",
+                                "aria-label": `Unblock ${t.name}`,
+                                disabled: work,
+                                onClick: () => act(() => cfCloud.blockTable(t.id, !1)),
+                                children: "Unblock",
+                              }),
+                            ],
+                          },
+                          t.id,
+                        ),
+                      ),
                     }),
                   ],
                 }),
@@ -42222,7 +42337,7 @@ function CfProfilesPage({ onBack }) {
           l.jsx("button", { type: "submit", className: "btn primary", disabled: work || !nm.trim(), children: "Make profile" }),
           l.jsx("p", {
             className: "muted small",
-            children: "Your profile's name and your heroes' names can be found by name by anyone who uses the site, so friends can invite your heroes to a party.",
+            children: "Your profile's name and your heroes' names can be found by name by anyone who uses the site, so friends can invite your heroes to a party and DMs to their table.",
           }),
         ],
       }),
@@ -42965,6 +43080,8 @@ const cfPartyLine = (e) => {
   if (e.kind === "joined") return `${who} joined the party.`;
   const by = e.from_name || e.payload?.by || "Someone";
   const st = { pending: " (waiting)", declined: " (declined)", expired: " (expired)", undone: " (undone)" }[e.status] || "";
+  if (!e.from_hero && (e.kind === "damage" || e.kind === "heal"))
+    return `DM: ${e.payload?.amount ?? "?"} ${e.kind === "heal" ? "healing" : "damage"} to ${e.to_name || "a hero"}${e.status === "declined" ? " (dropped)" : st}.`;
   if (e.kind === "heal") return `${who} healed ${e.to_name || "an ally"} for ${e.payload?.amount ?? "?"} HP${e.payload?.spell ? ` (${e.payload.spell})` : ""}${st}.`;
   if (e.kind === "temp_hp") return `${who} gave ${e.to_name || "an ally"} ${e.payload?.amount ?? "?"} temporary HP${st}.`;
   if (e.kind === "give") return `${who} gave ${e.to_name || "an ally"} ${cfGiftName(e.payload)}${st}.`;
@@ -42983,6 +43100,41 @@ const cfPartyTime = (t) => {
     ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
     : d.toLocaleDateString([], { day: "numeric", month: "short" });
 };
+// The DM's table a hero is at, on every view of the sheet.
+function CfTableBar({ c }) {
+  useCloud();
+  const [work, setWork] = Z.useState(!1),
+    [err, setErr] = Z.useState(null),
+    t = cfCloud.tableOf(c.id);
+  if (!t) return null;
+  const u = cfMapUrl(t.room, t.channel);
+  return l.jsxs("section", {
+    className: "cf-table no-print",
+    "aria-label": "DM's table",
+    children: [
+      l.jsxs("span", { className: "cf-table-name", children: ["At table “", t.name, "”"] }),
+      u && l.jsx("a", { className: "btn small", href: u, target: "_blank", rel: "noopener", children: "Open the map" }),
+      l.jsx("button", {
+        type: "button",
+        className: "btn small ghost",
+        disabled: work,
+        onClick: async () => {
+          if (!window.confirm(`Take ${c.name || "this hero"} away from the table “${t.name}”? Its DM won't see or change this hero any more, and HP changes that haven't arrived yet are dropped.`)) return;
+          (setWork(!0), setErr(null));
+          try {
+            await cfCloud.leaveTable(c.id);
+          } catch (e) {
+            setErr(e.message);
+          } finally {
+            setWork(!1);
+          }
+        },
+        children: work ? "Leaving…" : "Leave",
+      }),
+      err && l.jsx("span", { className: "cf-party-err small", role: "alert", children: err }),
+    ],
+  });
+}
 function CfParty({ c }) {
   const v = useCloud(),
     [name, setName] = Z.useState(""),
@@ -42994,6 +43146,8 @@ function CfParty({ c }) {
     [msg, setMsg] = Z.useState(null);
   Z.useEffect(() => (cfCloud.watchParty(c.id), () => cfCloud.watchParty(null)), [c.id, v.profile?.id]);
   const cur = cfCloud.party(c.id)?.p,
+    tb = cfCloud.tableOf(c.id),
+    here = !!tb && !tb.party, // at a table without a party: a new one is the table's
     boss = !!cur && cur.creator_profile === v.profile?.id,
     old = boss && v.canInvite === !1;
   // An older database: every hero, for the creator to add from; reloaded with each sync.
@@ -43049,9 +43203,9 @@ function CfParty({ c }) {
           children: [
             l.jsxs("form", {
               className: "cf-party-form",
-              onSubmit: act("create", () => cfCloud.createParty(c.id, name.trim()).then(() => setName(""))),
+              onSubmit: act("create", () => (here ? cfCloud.startTableParty : cfCloud.createParty)(c.id, name.trim()).then(() => setName(""))),
               children: [
-                l.jsx("label", { htmlFor: "cf-party-name", children: "Start a party" }),
+                l.jsx("label", { htmlFor: "cf-party-name", children: here ? "Start a party for this table" : "Start a party" }),
                 l.jsxs("div", {
                   className: "cf-party-row",
                   children: [
@@ -43070,6 +43224,7 @@ function CfParty({ c }) {
                     }),
                   ],
                 }),
+                here && l.jsx("p", { className: "muted small", children: "Heroes at the table who aren't in a party are added, and so are those who join it later." }),
               ],
             }),
           ],
@@ -44152,6 +44307,7 @@ function CfCmdBar({ c, m, casters, setPlay }) {
 // Decline), your own sends (Undo for 10 seconds).
 function CfPartyToasts() {
   const v = useCloud(),
+    [sw, setSw] = Z.useState({}), // table invites whose player agreed to switch party
     [busy, setBusy] = Z.useState(null),
     [err, setErr] = Z.useState(null);
   if (!cfCloud.configured() || !v.profile) return null;
@@ -44166,6 +44322,64 @@ function CfPartyToasts() {
     }
   };
   const items = [
+    ...v.tableInvites.map((i) => ({
+      id: "t" + i.id,
+      msg: `${i.hero_name} is invited to the DM's table “${i.table}”.`,
+      more: l.jsxs("div", {
+        className: "cf-tinv",
+        children: [
+          l.jsx("p", {
+            children: `Who sent this isn't verified: join only if you're expecting it. Joining lets this DM see ${i.hero_name}'s portrait, HP, AC, speed and darkvision, and change ${i.hero_name}'s HP, until you leave.`,
+          }),
+          i.at && l.jsxs("p", { children: [l.jsx("b", { children: `${i.hero_name} leaves table “${i.at}”` }), " by joining this one."] }),
+          i.party &&
+            !i.mine &&
+            l.jsx("p", { children: i.asks ? `The table's party is ${i.party}. Whoever runs it decides if ${i.hero_name} joins it.` : `${i.hero_name} also joins the table's party, ${i.party}, if it has room.` }),
+          i.party &&
+            i.mine &&
+            l.jsxs("label", {
+              children: [
+                l.jsx("input", { type: "checkbox", checked: !!sw[i.id], onChange: (e) => setSw({ ...sw, [i.id]: e.target.checked }) }),
+                ` Leave ${i.mine} and join the party ${i.party}${i.asks ? ", if whoever runs it agrees" : ""}`,
+              ],
+            }),
+        ],
+      }),
+      acts: [
+        [
+          i.at ? "Leave and join" : "Join",
+          () => {
+            // Opened on the tap itself, or phones block it.
+            const u = cfMapUrl(i.room, i.channel);
+            u && window.open(u, "_blank", "noopener");
+            return cfCloud.answerTable(i, !0, sw[i.id]);
+          },
+        ],
+        ["Decline", () => cfCloud.answerTable(i, !1)],
+        [
+          "Block",
+          async () => {
+            window.confirm(`Take no more invites from the table “${i.table}”? You can undo this on the Profiles page.`) && (await cfCloud.blockTable(i.table_id, !0));
+          },
+        ],
+      ],
+    })),
+    ...v.asks.map((a) => ({
+      id: "a" + a.id,
+      msg: `${a.hero_name} (${a.player}) joined table “${a.table}” and would like to join the party “${a.party}”.`,
+      acts: [
+        ["Add to party", () => cfCloud.answerAsk(a, !0)],
+        ["No", () => cfCloud.answerAsk(a, !1)],
+      ],
+    })),
+    ...v.late.map((ev) => ({
+      id: "l" + ev.id,
+      msg: `${cfTableLine(ev)} (table “${ev.table}”). It's more than a day old, so it wasn't applied.`,
+      acts: [
+        ["Apply", () => cfCloud.answerLate(ev, !0)],
+        ["Ignore", () => cfCloud.answerLate(ev, !1)],
+      ],
+    })),
     ...v.invites.map((i) => ({
       id: "i" + i.id,
       msg: `${i.by} (${i.player}) invites ${i.hero_name} to the party “${i.party}”.`,
@@ -44214,6 +44428,7 @@ function CfPartyToasts() {
           role: "status",
           children: [
             l.jsx("span", { children: x.msg }),
+            x.more,
             l.jsx("span", {
               className: "cf-ptoast-acts",
               children: x.acts.map(([t, f]) =>
@@ -45791,6 +46006,7 @@ function Ow({
           l.jsx(CfPlates, { m }),
         ],
       }),
+      l.jsx(CfTableBar, { c: n }),
       l.jsx(CfXp, { c: n, update: o }),
       l.jsx(CfVitals, { d: m, play: n.play, setPlay: j }),
       l.jsx(CfViewTabs, {
