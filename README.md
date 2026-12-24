@@ -78,7 +78,7 @@ The tests (in `tests/`) cover the things that have broken before:
   database that isn't updated yet
 - DM tables (`tests/tables.spec.mjs`): the DM's calls and their errors,
   inviting, joining, leaving and blocking, damage applied once with two
-  devices open, conditions, late changes, no jump in HP while a sheet saves, the table's
+  devices open, conditions, initiative, the map's tickets, late changes, no jump in HP while a sheet saves, the table's
   party, and the app with a database that isn't updated yet
 - party sends (`tests/party2.spec.mjs`): healing, temporary HP and items
   between party members, applied once with two of the target's devices open,
@@ -151,7 +151,7 @@ heroes or whole parties to it, with the `cf_table_*` functions in
 the database keeps only a hash of it. The player joins, declines or blocks the
 table from a message on the sheet. Until they join, and after they leave, the
 table can find a hero by name but can't see or change it. While they're
-joined, the DM sees the hero's HP, AC, speed, darkvision, conditions,
+joined, the DM sees the hero's HP, AC, speed, darkvision, initiative bonus, conditions,
 exhaustion, concentration and portrait, and can send damage and healing, set or
 clear conditions, and end concentration (never start it, or change exhaustion). The hero's own devices claim and apply those, once,
 like party sends below. The sheet shows the table on every view, with Leave.
@@ -162,7 +162,16 @@ those applied. All of it comes from one moment, so HP never jumps while a sheet
 saves; keep that read in one `stable` function. Conditions work the same way
 but stay apart (`waiting_conditions`, and `table_conditions` in `cf_inbox`), so
 nothing that expects HP changes reads one. The last change to a condition
-counts, and one that no device has saved after 24 hours is dropped. The DM's functions return
+counts, and one that no device has saved after 24 hours is dropped.
+
+The map can ask a hero for initiative (`cf_table_initiative`). The sheet then
+offers the roll and sends the die and total back (`cf_table_roll`), and shows
+"You're next" and "Your turn". A roll keeps the first total stored, from either
+side; the DM can replace it. A roll made without a connection is kept and sent
+as it was. When the sheet opens the map, it puts a random ticket in the address
+after the room code and gives the database only its hash (`cf_table_ticket`), so
+the map knows which hero's player it is. Tickets last 10 minutes; initiative
+ends 12 hours after its last change, or when the hero leaves. The DM's functions return
 `{"error": "cf:..."}` instead of failing.
 
 **Helping each other.** In a party, the Turn view lists your allies, most hurt

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Initiative at a DM table
+- When the DM's map asks for initiative, the sheet offers **Roll initiative** with the hero's bonus, **Advantage** and **Disadvantage**, using the same dice as always. The total goes to the map and shows on all the hero's devices. Tapping the initiative number answers too; at other times it just rolls, as before.
+- If the DM's map rolled first, the sheet shows that total. The DM can correct a total.
+- The sheet says "You're next" and "Your turn".
+- A roll made without a connection is kept, also through a reload, and sent as it was. If the DM has moved on by then, it's dropped and the sheet says so.
+- Opening the map from the sheet (Join or **Open the map**) tells the map which hero's player it is, for 10 minutes. The DM's map also gets the hero's initiative bonus, after the hero's next change. The invite to a table mentions initiative.
+- Database: run `supabase/schema.sql` again. Until then the sheet shows nothing about this and the map opens as before.
+
 ### Conditions at a DM table
 - While a hero is at a table, its DM's map shows the hero's conditions, exhaustion and concentration. The DM can set or clear a condition, and the sheet says "DM: Poisoned" or "DM: Poisoned ended". The player can still change them on the sheet; the last change counts.
 - The DM can end concentration, with everything the spell was holding on other heroes, but can't start it. If the hero has moved on to another spell, nothing happens. Exhaustion is changed only on the sheet.

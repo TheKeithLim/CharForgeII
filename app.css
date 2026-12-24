@@ -11316,3 +11316,74 @@ html:root .cf-play .cf-table-name {
     align-items: center;
   }
 }
+
+/* Initiative at a DM's table: the roll asked for, the total, whose turn it is */
+html:root .cf-play .cf-init {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 0.4rem 0;
+  padding: 4px 0;
+}
+html:root .cf-play .cf-init > span:first-child {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+html:root .cf-play .cf-init-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+html:root .cf-play .cf-init.on {
+  position: sticky;
+  top: 80px;
+  z-index: 25;
+  padding: 8px 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-left: 5px solid var(--accent);
+  border-radius: 8px;
+  box-shadow: 0 2px 8px #00000026;
+}
+html:root .cf-play .cf-init.turn {
+  background: var(--accent-soft);
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--paper);
+}
+/* Phone: above the HP strip and pinned together with it, so neither covers the other */
+.cf-pin {
+  display: contents;
+}
+@media (max-width: 720px) {
+  .cf-pin {
+    display: block;
+    position: sticky;
+    top: 0;
+    z-index: 50;
+  }
+  html:root .cf-pin .cf-vitals {
+    position: static;
+  }
+  html:root .cf-play .cf-pin .cf-init {
+    position: static;
+    margin-bottom: 0;
+  }
+  html:root .cf-play .cf-pin:has(.cf-init.on) {
+    background: var(--parchment);
+  }
+  html:root .cf-play .cf-pin:has(.cf-init.on) .cf-vitals {
+    margin-top: 0.4rem;
+  }
+  /* A total alone doesn't stay pinned */
+  .cf-pin:has(.cf-vitals.stuck) .cf-init:not(.on) {
+    display: none;
+  }
+  html:root .cf-play:has(.cf-init.on) .cf-jump {
+    position: static;
+  }
+}
+@media (any-pointer: coarse) {
+  html:root .cf-play .cf-init .btn {
+    min-height: 44px;
+  }
+}

@@ -4,8 +4,9 @@
 // Runs against the local Supabase stand-in, like cloud.spec.mjs.
 import { test, expect } from "@playwright/test";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { CHARS, PHONE, storage, view, contrastFailures } from "./helpers.mjs";
-import { PGRST, DB, CLOUD, device, rpc, sql, uniq, cleanup, useProfile, profileId, heroesOf, rtPump, rtListening, join as joinParty } from "./cloud/helpers.mjs";
+import { PGRST, DB, CLOUD, device, rpc, sql, uniq, cleanup, offline, useProfile, profileId, heroesOf, rtPump, rtListening, join as joinParty } from "./cloud/helpers.mjs";
 
 test.skip(!PGRST || !DB, "needs the local Supabase stand-in (CF_PGRST, CF_DB_URL, CF_JWT_SECRET)");
 test.describe.configure({ timeout: 120_000 });
@@ -57,6 +58,12 @@ async function dm() {
     // on: true or false; end(): the DM ends concentration on a spell.
     cond: (hero, condition, on, key = `ev_${tag()}${tag()}`, more = {}) => t.call("condition", { p_hero: hero, p_condition: condition, p_on: on, p_event_key: key, ...more }),
     end: (hero, spell, key) => t.cond(hero, "concentrating", false, key, { p_spell: spell }),
+    // Initiative: one hero, or a list of entries.
+    inits: (list) => t.call("initiative", { p_heroes: list }),
+    init: async (hero, state, roll_id, more = {}) => {
+      const x = await t.inits([{ hero, state, roll_id, ...more }]);
+      return x.heroes ? x.heroes[0] : x;
+    },
     read: () => t.call("read"),
   };
   return t;
@@ -106,7 +113,7 @@ test("a table's key works, is stored only as a hash, and stops working when repl
   t.key = "nope";
   for (const [fn, a] of [["search", { p_query: "abc" }], ["invite", { p_room: "ABCD", p_channel: "live", p_heroes: [], p_parties: [] }], ["room", { p_room: "ABCD", p_channel: "live" }],
     ["close_room"], ["new_key"], ["party", { p_name: "x" }], ["remove", { p_hero: "x" }], ["portraits", { p_hashes: [] }], ["hp", { p_hero: "x", p_kind: "damage", p_amount: 1, p_event_key: "12345678" }],
-    ["condition", { p_hero: "x", p_condition: "prone", p_on: true, p_event_key: "12345678" }]])
+    ["condition", { p_hero: "x", p_condition: "prone", p_on: true, p_event_key: "12345678" }], ["initiative", { p_heroes: [] }]])
     expect(await t.call(fn, a), fn).toEqual({ error: "cf:bad-table" });
 });
 
@@ -153,7 +160,7 @@ test("a table can't see or change a hero until its player joins, or after it lea
   expect((await answer(a, inv.id)).body.ok).toBe(true);
   const r = await t.read();
   expect(r.invites[0].status).toBe("joined");
-  expect(r.heroes).toEqual([{ id: a.h, name: "Bors", portrait: hash, joined_at: expect.any(String), updated_at: expect.any(String), hp: 20, temp: 0, ward: 0, max: 30, ac: 16, speed: 30, darkvision: 60, conditions: [], exhaustion: 0, concentration: null, now: { hp: 20, temp: 0, ward: 0, conditions: [], concentration: null } }]);
+  expect(r.heroes).toEqual([{ id: a.h, name: "Bors", portrait: hash, joined_at: expect.any(String), updated_at: expect.any(String), hp: 20, temp: 0, ward: 0, max: 30, ac: 16, speed: 30, darkvision: 60, conditions: [], exhaustion: 0, concentration: null, tickets: [], initiative_bonus: null, initiative: null, now: { hp: 20, temp: 0, ward: 0, conditions: [], concentration: null } }]);
   expect(JSON.stringify(r)).not.toContain("secret");
   expect(await t.call("portraits", { p_hashes: [hash, "f".repeat(64)] })).toEqual({ [hash]: "data:image/png;base64,AAAA" });
   expect(await t.invite([a.h])).toEqual({ invited: 0, skipped: [{ id: a.h, why: "joined" }] });
@@ -622,6 +629,220 @@ test("a lost change to a condition doesn't come back once a later one is saved",
   expect(seat(r, a.h).now.conditions).toEqual(["stunned"]);
 });
 
+// ---- Initiative and the map's tickets ----
+
+const roll = async (p, h, id, die, total, mode = "normal") => (await rpc("cf_table_roll", { p_profile: p.id, p_hero: h, p_roll_id: id, p_die: die, p_total: total, p_mode: mode })).body;
+const ticket = async (p, h, hash) => (await rpc("cf_table_ticket", { p_profile: p.id, p_hero: h, p_hash: hash })).body;
+const hashOf = (t) => createHash("sha256").update("cf-ticket:" + t).digest("hex");
+
+test("the map asks for initiative; the first total for a roll stays, unless the DM forces another", async () => {
+  const t = await dm(),
+    a = await prof("ra", "Bors", "Bea");
+  await sit(t, a);
+  const obj = (state, roll_id, more = {}) => ({ hero: a.h, roll_id, state, total: null, die: null, mode: null, by: null, ...more });
+  const stored = async () => seat(await t.read(), a.h).initiative;
+  expect(await stored()).toBe(null);
+  expect(await t.init(a.h, "ask", "r1")).toEqual(obj("ask", "r1"));
+  expect(await stored()).toEqual(obj("ask", "r1"));
+  // The sheet rolls; the DM's own total, and a second roll, come too late.
+  const won = { total: 17, die: 14, mode: "adv", by: "sheet" };
+  expect(await roll(a, a.h, "r1", 14, 17, "adv")).toEqual(obj("ask", "r1", won));
+  expect(await roll(a, a.h, "r1", 2, 5)).toEqual(obj("ask", "r1", won));
+  expect(await t.init(a.h, "set", "r1", { total: 9 })).toEqual(obj("set", "r1", won));
+  // next, turn and asking again keep it.
+  for (const s of ["next", "turn", "ask"]) expect(await t.init(a.h, s, "r1"), s).toEqual(obj(s, "r1", won));
+  expect(await t.init(a.h, "set", "r1", { total: 9, force: true })).toEqual(obj("set", "r1", { total: 9, by: "dm" }));
+  expect(await stored()).toEqual(obj("set", "r1", { total: 9, by: "dm" }));
+  // A new roll clears it, and the old one is refused.
+  expect(await t.init(a.h, "ask", "r2")).toEqual(obj("ask", "r2"));
+  expect((await roll(a, a.h, "r1", 14, 17)).message).toBe("cf:no-roll");
+  expect(await t.init(a.h, "set", "r2", { total: -3 })).toEqual(obj("set", "r2", { total: -3, by: "dm" }));
+  expect(await roll(a, a.h, "r2", 14, 17)).toEqual(obj("set", "r2", { total: -3, by: "dm" }));
+  expect(await t.init(a.h, "turn", "r3")).toEqual(obj("turn", "r3"));
+  // "set" without a total ends the turn and keeps what's there, which may be nothing.
+  expect(await t.init(a.h, "set", "r3")).toEqual(obj("set", "r3"));
+  expect(await roll(a, a.h, "r3", 14, 17, "adv")).toEqual(obj("set", "r3", won));
+  await t.init(a.h, "turn", "r3");
+  expect(await t.init(a.h, "set", "r3")).toEqual(obj("set", "r3", won));
+  // Off hides it and takes no roll, but the same roll comes back with its total.
+  expect(await t.init(a.h, "off", "r3")).toEqual(obj("off", "r3", won));
+  expect(await stored()).toBe(null);
+  expect((await inbox(a)).table_initiative).toEqual([]);
+  expect((await roll(a, a.h, "r3", 2, 5)).message).toBe("cf:no-roll");
+  for (const s of ["ask", "set", "next", "turn"]) {
+    expect(await t.init(a.h, s, "r3"), s).toEqual(obj(s, "r3", won));
+    await t.init(a.h, "off", "r3");
+  }
+  expect(await t.init(a.h, "ask", "r4")).toEqual(obj("ask", "r4"));
+  await t.init(a.h, "off", "r4");
+  expect((await roll(a, a.h, "r4", 2, 5)).message).toBe("cf:no-roll");
+  expect(await t.init(a.h, "ask", "r4")).toEqual(obj("ask", "r4"));
+  expect(await roll(a, a.h, "r4", 14, 17, "adv")).toEqual(obj("ask", "r4", won));
+  // Two for one hero count in order, and are answered once.
+  expect(await t.inits([{ hero: a.h, state: "set", roll_id: "r5", total: 4 }, { hero: a.h, state: "next", roll_id: "r5", total: 6 }])).toEqual({ heroes: [obj("next", "r5", { total: 4, by: "dm" })] });
+  // Only heroes at this table; several at once.
+  await sit(t, a, a.heroes[1]);
+  const r = await t.inits([{ hero: "nobody", state: "ask", roll_id: "g1" }, { hero: a.heroes[1], state: "next", roll_id: "g1" }, { hero: a.h, state: "turn", roll_id: "g2" }]);
+  expect(r.heroes.map((x) => [x.hero, x.state, x.roll_id])).toEqual([[a.heroes[1], "next", "g1"], [a.h, "turn", "g2"]]);
+  expect(await t.inits([])).toEqual({ heroes: [] });
+});
+
+test("initiative from the map and the sheet is checked", async () => {
+  const t = await dm(),
+    a = await prof("rb", "Bors"),
+    b = await prof("rc", "Other"),
+    u = await dm();
+  await sit(t, a);
+  await sit(u, b);
+  const bad = { error: "cf:bad-payload" };
+  for (const l of [null, {}, "x", [1], [null], [{}], Array.from({ length: 51 }, () => ({ hero: a.h, state: "ask", roll_id: "r" }))]) expect(await t.inits(l), JSON.stringify(l)?.slice(0, 60)).toEqual(bad);
+  for (const [s, id, m] of [["roll", "r1"], [null, "r1"], ["ask", ""], ["ask", "has space"], ["ask", "x".repeat(41)], ["ask", 5], ["set", "r1", { force: true }], ["set", "r1", { total: 81 }], ["set", "r1", { total: -31 }],
+    ["set", "r1", { total: 1.5 }], ["set", "r1", { total: "9" }], ["set", "r1", { total: 9, force: "yes" }]])
+    expect(await t.init(a.h, s, id, m), JSON.stringify([s, id, m])).toEqual(bad);
+  // One bad entry changes nothing.
+  expect(await t.inits([{ hero: a.h, state: "ask", roll_id: "r1" }, { hero: a.h, state: "x", roll_id: "r1" }])).toEqual(bad);
+  expect(seat(await t.read(), a.h).initiative).toBe(null);
+  expect((await rpc("cf_table_initiative", {})).body).toEqual({ error: "cf:bad-table" });
+  const id = "aZ09_-".padEnd(40, "x");
+  await t.init(a.h, "ask", id);
+  // Another table's key, and another profile.
+  expect(await u.inits([{ hero: a.h, state: "set", roll_id: id, total: 3 }])).toEqual({ heroes: [] });
+  expect((await roll(b, a.h, id, 10, 10)).message).toBe("cf:no-hero");
+  for (const [d, n, m] of [[0, 5, "normal"], [21, 5, "normal"], [null, 5, "normal"], [5, 81, "normal"], [5, -31, "normal"], [5, null, "normal"], [5, 5, "advantage"], [5, 5, null]])
+    expect((await roll(a, a.h, id, d, n, m)).message, `${d} ${n} ${m}`).toBe("cf:bad-payload");
+  expect(seat(await t.read(), a.h).initiative).toMatchObject({ roll_id: id, total: null });
+  expect(await roll(a, a.h, id, 20, 80, "dis")).toMatchObject({ total: 80, mode: "dis" });
+  sql(`insert into cf_rate (key, minute, n) select 'write:' || x, date_trunc('minute', now()) + i * interval '1 minute', 60 from generate_series(0, 2) i, unnest(array['${t.id}', '${a.id}']) x on conflict (key, minute) do update set n = 60`);
+  expect(await t.init(a.h, "next", id)).toEqual({ error: "cf:rate", retry_after: expect.any(Number) });
+  expect((await roll(a, a.h, id, 1, 1)).message).toBe("cf:rate");
+});
+
+test("two totals at the same moment, from the sheet and the map: one wins and both are told", async () => {
+  const t = await dm(),
+    a = await prof("rd", "Bors");
+  await sit(t, a);
+  const by = {};
+  for (let i = 0; i < 24; i++) {
+    const id = "same-" + i;
+    await t.init(a.h, "ask", id);
+    const both = [() => roll(a, a.h, id, 10, 13), () => t.init(a.h, "set", id, { total: 5 })];
+    i % 2 && both.reverse();
+    const res = await Promise.all(both.map((f) => f())),
+      kept = seat(await t.read(), a.h).initiative;
+    for (const x of res) expect([x.total, x.by, x.die]).toEqual([kept.total, kept.by, kept.die]);
+    expect([13, 5]).toContain(kept.total);
+    by[kept.by] = 1;
+    if (i % 10 === 9) sql(`delete from cf_rate where key in ('write:${t.id}', 'write:${a.id}')`);
+  }
+});
+
+test("each profile hears about its own heroes' initiative only, at once", async () => {
+  const t = await dm(),
+    a = await prof("re", "Bors"),
+    b = await prof("rf", "Aria");
+  await sit(t, a);
+  await sit(t, b);
+  const topic = "cf-user-" + sql(`select topic from cf_profiles where id = '${a.id}'`),
+    sent = () => Number(sql(`select count(*) from realtime.messages where topic = '${topic}'`));
+  expect((await inbox(a)).table_initiative).toEqual([]);
+  let n = sent();
+  await t.inits([{ hero: a.h, state: "ask", roll_id: "r1" }, { hero: b.h, state: "ask", roll_id: "r1" }]);
+  expect(sent()).toBe(++n);
+  expect((await inbox(a)).table_initiative).toEqual([{ hero: a.h, roll_id: "r1", state: "ask", total: null }]);
+  await t.init(b.h, "turn", "r1");
+  await t.init(a.h, "ask", "r1"); // nothing new
+  expect(sent()).toBe(n);
+  await roll(a, a.h, "r1", 4, 6);
+  expect(sent()).toBe(++n); // its other devices
+  const box = await inbox(a);
+  expect(box.table_initiative).toEqual([{ hero: a.h, roll_id: "r1", state: "ask", total: 6 }]);
+  expect(JSON.stringify(box)).not.toContain(t.key);
+  expect([box.table_events, box.table_conditions, box.events]).toEqual([[], [], []]);
+});
+
+test("the map's tickets: the newest 5 for 10 minutes, for the hero's own profile, at a table", async () => {
+  const t = await dm(),
+    a = await prof("rg", "Bors"),
+    b = await prof("rh", "Other");
+  const hs = Array.from({ length: 7 }, (_, i) => hashOf(String(i).repeat(32)));
+  expect(await ticket(a, a.h, hs[0])).toBe(false); // at no table
+  await sit(t, a);
+  await sit(t, b);
+  const live = async (h = a.h) => seat(await t.read(), h).tickets;
+  for (const x of hs.slice(0, 5)) expect(await ticket(a, a.h, x)).toBe(true);
+  expect((await live()).sort()).toEqual(hs.slice(0, 5).sort());
+  expect(await ticket(a, a.h, hs[4])).toBe(true); // sent twice
+  for (const x of hs.slice(5)) await ticket(a, a.h, x);
+  expect((await live()).sort()).toEqual(hs.slice(2).sort());
+  expect(await live(b.h)).toEqual([]);
+  expect((await ticket(b, a.h, hs[0])).message).toBe("cf:no-hero");
+  for (const x of [null, "", "x", hs[0].toUpperCase(), hs[0] + "0", "g".repeat(64)]) expect((await ticket(a, a.h, x)).message, x).toBe("cf:bad-payload");
+  sql(`update cf_table_tickets set created_at = now() - interval '9 minutes' where hash = '${hs[5]}'`);
+  sql(`update cf_table_tickets set created_at = now() - interval '11 minutes' where hash in ('${hs[2]}', '${hs[3]}', '${hs[4]}')`);
+  expect((await live()).sort()).toEqual([hs[5], hs[6]].sort());
+  await rpc("cf_table_leave", { p_profile: a.id, p_hero: a.h });
+  expect(sql(`select count(*) from cf_table_tickets where hero_id = '${a.h}'`)).toBe("0");
+});
+
+test("initiative ends after 12 hours, on leaving, being removed or moving; HP and conditions aren't touched", async () => {
+  const t = await dm(),
+    u = await dm(),
+    a = await prof("ri", "Bors");
+  await sit(t, a);
+  await save(a, a.h, { hp: 12, temp: 2, conditions: ["prone"] });
+  await t.hp(a.h, "damage", 3);
+  await t.cond(a.h, "stunned", true);
+  const keep = async (x = t) => {
+    const r = await x.read(),
+      { initiative, tickets, ...rest } = seat(r, a.h);
+    return JSON.stringify([rest.hp, rest.temp, rest.conditions, rest.now, r.waiting.length, r.waiting_conditions.length]);
+  };
+  const was = await keep(),
+    rev = sql(`select rev from cf_heroes where id = '${a.h}'`);
+  await t.init(a.h, "ask", "r1");
+  await roll(a, a.h, "r1", 10, 12);
+  await t.init(a.h, "turn", "r1");
+  expect(await keep()).toBe(was);
+  expect(sql(`select rev from cf_heroes where id = '${a.h}'`)).toBe(rev);
+  sql(`update cf_table_members set init_at = now() - interval '11 hours' where hero_id = '${a.h}'`);
+  expect(seat(await t.read(), a.h).initiative).toMatchObject({ total: 12 });
+  sql(`update cf_table_members set init_at = now() - interval '13 hours' where hero_id = '${a.h}'`);
+  expect(seat(await t.read(), a.h).initiative).toBe(null);
+  expect((await inbox(a)).table_initiative).toEqual([]);
+  expect((await roll(a, a.h, "r1", 1, 1)).message).toBe("cf:no-roll");
+  expect(await t.init(a.h, "ask", "r1")).toMatchObject({ state: "ask", total: null }); // nothing left of the old one
+  const gone = async () => {
+    expect((await inbox(a)).table_initiative).toEqual([]);
+    expect((await roll(a, a.h, "r1", 1, 1)).message).toBe("cf:no-roll");
+  };
+  await rpc("cf_table_leave", { p_profile: a.id, p_hero: a.h });
+  await gone();
+  expect(await t.init(a.h, "ask", "r1")).toBe(undefined);
+  await sit(t, a);
+  expect(seat(await t.read(), a.h).initiative).toBe(null);
+  await t.init(a.h, "ask", "r1");
+  await t.call("remove", { p_hero: a.h });
+  await gone();
+  await sit(t, a);
+  await t.init(a.h, "ask", "r1");
+  await ticket(a, a.h, hashOf("x"));
+  await sit(u, a, a.h, { p_move: true });
+  expect(seat(await u.read(), a.h)).toMatchObject({ initiative: null, tickets: [] });
+  await gone();
+});
+
+test("the table reads the sheet's initiative bonus, null until the sheet has saved one", async () => {
+  const t = await dm(),
+    a = await prof("rj", "Bors");
+  await sit(t, a);
+  const got = async () => seat(await t.read(), a.h).initiative_bonus;
+  expect(await got()).toBe(null);
+  for (const [v, w] of [["3", 3], ["-1", -1], ["0", 0], ['"3"', null], ["null", null], ["[3]", null]]) {
+    sql(`update cf_heroes set data = jsonb_set(data, '{cfSum,initiative}', '${v}') where id = '${a.h}'`);
+    expect(await got(), v).toBe(w);
+  }
+});
+
 // ---- Parties ----
 
 test("inviting a party invites its members, and it becomes the table's party when one joins", async () => {
@@ -768,11 +989,11 @@ test("joining, hits and removals at the same moment don't lock each other up", a
 });
 
 test("the website key can call the table functions, but not the tables or the inner steps", async () => {
-  for (const x of ["cf_tables", "cf_table_members", "cf_table_invites", "cf_table_blocks", "cf_party_asks", "cf_party_out"])
+  for (const x of ["cf_tables", "cf_table_members", "cf_table_invites", "cf_table_blocks", "cf_table_tickets", "cf_party_asks", "cf_party_out"])
     expect((await fetch(`${PGRST}/${x}`)).status, x).toBe(401);
-  const open = sql(`select string_agg(p.proname, ',' order by p.proname) from pg_proc p where p.pronamespace = 'public'::regnamespace and (p.proname like 'cf\\_table%' or p.proname like 'cf\\_hp%' or p.proname like 'cf\\_cond%') and has_function_privilege('anon', p.oid, 'execute')`);
-  expect(open.split(",")).toEqual(["cf_table_answer", "cf_table_block", "cf_table_close_room", "cf_table_condition", "cf_table_create", "cf_table_hp", "cf_table_invite", "cf_table_leave", "cf_table_new_key",
-    "cf_table_party", "cf_table_portraits", "cf_table_read", "cf_table_remove", "cf_table_room", "cf_table_search", "cf_table_start_party"]);
+  const open = sql(`select string_agg(p.proname, ',' order by p.proname) from pg_proc p where p.pronamespace = 'public'::regnamespace and (p.proname like 'cf\\_table%' or p.proname like 'cf\\_hp%' or p.proname like 'cf\\_cond%' or p.proname like 'cf\\_init%') and has_function_privilege('anon', p.oid, 'execute')`);
+  expect(open.split(",")).toEqual(["cf_table_answer", "cf_table_block", "cf_table_close_room", "cf_table_condition", "cf_table_create", "cf_table_hp", "cf_table_initiative", "cf_table_invite", "cf_table_leave", "cf_table_new_key",
+    "cf_table_party", "cf_table_portraits", "cf_table_read", "cf_table_remove", "cf_table_roll", "cf_table_room", "cf_table_search", "cf_table_start_party", "cf_table_ticket"]);
 });
 
 // ---- On the sheet ----
@@ -816,7 +1037,8 @@ test("the player sees who asks and what joining allows, joins, and the map opens
   await expect(a.msgs).toContainText("change Bors's HP and conditions");
   await a.msgs.getByRole("button", { name: "Join" }).click();
   await poll(() => atTable(a.h)).toBe(t.id);
-  await poll(() => urls).toEqual(["https://thekeithlim.github.io/BMaps/#room=DRAGON-1234"]);
+  await poll(() => urls.length).toBe(1);
+  expect(urls[0]).toMatch(/^https:\/\/thekeithlim\.github\.io\/BMaps\/#room=DRAGON-1234&t=[0-9a-f]{32}$/);
   await expect(a.bar).toContainText("At table “<b>Friday</b>”");
   await expect(a.msgs).toHaveCount(0);
   // On every view, and after a reload.
@@ -944,7 +1166,7 @@ test("up to 24 hours late it applies by itself and says so; after that the playe
 test("the sheet saves speed and darkvision for the table", async ({ browser }) => {
   const a = await heroOn(browser, "bg", "Bors");
   const s = JSON.parse(sql(`select data->'cfSum' from cf_heroes where id = '${a.h}'`));
-  expect(s).toEqual({ max: expect.any(Number), ac: expect.any(Number), speed: expect.any(Number), darkvision: expect.any(Number) });
+  expect(s).toEqual({ max: expect.any(Number), ac: expect.any(Number), speed: expect.any(Number), darkvision: expect.any(Number), initiative: expect.any(Number) });
   expect(s.speed).toBeGreaterThan(0);
 });
 
@@ -953,7 +1175,7 @@ test("before the database is updated, the sheet shows nothing about tables and h
     b = await prof("bi", "Aria"),
     p = await start(b);
   await a.page.route(`${CLOUD}/rest/v1/rpc/cf_inbox`, async (r) => {
-    const { tables, table_invites, table_events, table_conditions, asks, blocked, ...old } = await (await r.fetch({ url: `${PGRST}/rpc/cf_inbox` })).json();
+    const { tables, table_invites, table_events, table_conditions, table_initiative, asks, blocked, ...old } = await (await r.fetch({ url: `${PGRST}/rpc/cf_inbox` })).json();
     return r.fulfill({ json: old });
   });
   await joinParty(b.id, p.id, a.id, a.h);
@@ -1265,4 +1487,280 @@ for (const [name, opts] of [
     await expect(chip(a.page, "Prone")).toHaveCount(0);
     await poll(() => condsOf(a.h).sort()).toEqual(["incapacitated", "poisoned"]);
     await check("cond-chips");
+  });
+
+const said = (page) => page.locator(".cf-init-said");
+const strip = (page) => page.getByRole("region", { name: "Initiative" });
+const initOf = (h) => JSON.parse(sql(`select json_build_object('id', init_roll, 'state', init_state, 'total', init_total, 'die', init_die, 'mode', init_mode, 'by', init_by) from cf_table_members where hero_id = '${h}'`));
+const bonusOf = (h) => Number(sql(`select data->'cfSum'->>'initiative' from cf_heroes where id = '${h}'`));
+
+test("asked for initiative, the player rolls once, and both devices show it, then whose turn it is", async ({ browser }) => {
+  const t = await dm(),
+    a = await heroOn(browser, "ja", "Bors"),
+    two = await second(browser, a),
+    both = [a.page, two];
+  await sit(t, a);
+  await Promise.all(both.map(wake));
+  await expect(a.bar).toBeVisible();
+  await expect(strip(a.page)).toHaveCount(0);
+  // The line screen readers listen to is there before it has anything to say.
+  await expect(said(a.page)).toHaveAttribute("role", "status");
+  await expect(said(a.page)).toHaveText("");
+  await said(a.page).evaluate((e) => (e.mine = 1));
+  const say = async (state, id, more) => (await t.init(a.h, state, id, more), await Promise.all(both.map(wake)));
+  const b = bonusOf(a.h),
+    btn = (page, n = "Roll initiative (+2)") => strip(page).getByRole("button", { name: n, exact: true });
+  expect(b).toBe(2);
+  await say("ask", "r1");
+  for (const x of both) await expect(btn(x)).toBeVisible();
+  await btn(a.page, "Advantage").click();
+  await poll(() => initOf(a.h).total).not.toBe(null);
+  const one = initOf(a.h);
+  expect(one).toMatchObject({ id: "r1", state: "ask", mode: "adv", by: "sheet", total: one.die + b });
+  await wake(two);
+  for (const x of both) {
+    await expect(strip(x)).toContainText(`Initiative ${one.total}`);
+    await expect(strip(x).getByRole("button")).toHaveCount(0);
+  }
+  await expect(a.page.locator(".roll-tray .cf-peek")).toContainText(String(one.total)); // the usual dice roller
+  await say("next", "r1");
+  for (const x of both) await expect(strip(x)).toContainText("You're next");
+  await expect(said(a.page)).toHaveText(`You're next · Initiative ${one.total}`);
+  await say("turn", "r1");
+  for (const x of both) await expect(strip(x)).toContainText("Your turn");
+  await expect(said(a.page)).toHaveText(`Your turn · Initiative ${one.total}`);
+  expect(await said(a.page).evaluate((e) => e.mine)).toBe(1);
+  await say("set", "r1", { total: 1 });
+  for (const x of both) {
+    await expect(strip(x)).not.toContainText("Your turn");
+    await expect(strip(x)).toContainText(`Initiative ${one.total}`);
+  }
+  // The initiative number answers when a roll is asked for, and otherwise just rolls.
+  const num = a.page.getByRole("button", { name: /Initiative \+2\. Roll initiative/ });
+  await num.click();
+  await a.page.waitForTimeout(500);
+  expect(initOf(a.h).total).toBe(one.total);
+  await say("ask", "r2");
+  await expect(btn(a.page)).toBeVisible();
+  await num.click();
+  await poll(() => initOf(a.h)).toMatchObject({ id: "r2", mode: "normal", by: "sheet", total: expect.any(Number) });
+  await wake(two);
+  await expect(strip(two)).toContainText(/Initiative \d+/); // r2 is done here too
+  await say("ask", "r3");
+  await expect(btn(two)).toBeVisible();
+  await btn(two, "Disadvantage").click();
+  await poll(() => initOf(a.h)).toMatchObject({ id: "r3", mode: "dis", total: expect.any(Number) });
+  const three = initOf(a.h).total;
+  await say("off", "r3");
+  for (const x of both) await expect(strip(x)).toHaveCount(0);
+  await say("ask", "r3"); // brought back: nobody rolls again
+  for (const x of both) {
+    await expect(strip(x)).toContainText(`Initiative ${three}`);
+    await expect(strip(x).getByRole("button")).toHaveCount(0);
+  }
+  await say("turn", "r0");
+  for (const x of both) await expect(strip(x)).toContainText("Your turn");
+  await say("set", "r0"); // over, and there's no total to show
+  for (const x of both) await expect(strip(x)).toHaveCount(0);
+  // Leaving takes it away too.
+  await say("ask", "r4");
+  await expect(btn(a.page)).toBeVisible();
+  a.page.once("dialog", (d) => d.accept());
+  await a.bar.getByRole("button", { name: "Leave" }).click();
+  await expect(strip(a.page)).toHaveCount(0);
+});
+
+test("when the map rolled first, the player sees that total and not their own", async ({ browser }) => {
+  const t = await dm(),
+    a = await heroOn(browser, "jb", "Bors");
+  await sit(t, a);
+  await t.init(a.h, "ask", "r1");
+  await wake(a.page);
+  const go = strip(a.page).getByRole("button", { name: "Roll initiative (+2)" });
+  await expect(go).toBeVisible();
+  await t.init(a.h, "set", "r1", { total: 40 }); // the sheet hasn't heard yet
+  await go.click();
+  await expect(strip(a.page)).toContainText("Initiative 40");
+  await expect(strip(a.page).getByRole("button")).toHaveCount(0);
+  await expect(a.page.locator(".roll-tray .cf-peek")).toHaveCount(0);
+  expect(initOf(a.h)).toMatchObject({ total: 40, by: "dm", die: null });
+  await t.init(a.h, "set", "r1", { total: 41, force: true });
+  await wake(a.page);
+  await expect(strip(a.page)).toContainText("Initiative 41");
+});
+
+test("a roll made offline is kept, through a reload, and sent as it was; if the request changed it's dropped", async ({ browser }) => {
+  const t = await dm(),
+    a = await heroOn(browser, "jc", "Bors"),
+    sent = [],
+    cut = (on) => (a.page.context().cfOffline = on); // the database only, so the page can reload
+  a.page.on("request", (r) => r.url().endsWith("cf_table_roll") && sent.push(r.postData()));
+  await sit(t, a);
+  await t.init(a.h, "ask", "r1");
+  await wake(a.page);
+  const go = strip(a.page).getByRole("button", { name: "Roll initiative (+2)" });
+  await expect(go).toBeVisible();
+  cut(true);
+  await go.click();
+  await expect(strip(a.page)).toContainText(/You rolled \d+/);
+  const mine = Number((await strip(a.page).textContent()).match(/You rolled (-?\d+)/)[1]);
+  await expect(strip(a.page).getByRole("button")).toHaveCount(0);
+  await a.page.reload();
+  await expect(strip(a.page)).toContainText(`You rolled ${mine}`);
+  cut(false);
+  await wake(a.page);
+  await expect(strip(a.page)).toContainText(`Initiative ${mine}`);
+  expect(initOf(a.h)).toMatchObject({ total: mine, die: mine - 2, by: "sheet" });
+  expect(new Set(sent).size).toBe(1);
+  // The DM starts another roll while this one waits.
+  await t.init(a.h, "ask", "r2");
+  await wake(a.page);
+  await expect(go).toBeVisible();
+  cut(true);
+  await go.click();
+  await expect(strip(a.page)).toContainText(/You rolled \d+/);
+  await t.init(a.h, "ask", "r3");
+  cut(false);
+  await wake(a.page);
+  await expect(a.msgs).toContainText(/Your roll of \d+ for initiative wasn't used/);
+  await expect(go).toBeVisible();
+  expect(initOf(a.h)).toMatchObject({ id: "r3", total: null });
+});
+
+test("opening the map gives it a new ticket each time, which never goes to the database itself", async ({ browser }) => {
+  const t = await dm(),
+    a = await heroOn(browser, "jd", "Bors"),
+    urls = await catchMap(a.page),
+    sent = [];
+  a.page.on("request", (r) => sent.push(r.url() + " " + (r.postData() || "")));
+  const hashes = async () => seat(await t.read(), a.h)?.tickets || [];
+  await t.invite([a.h]);
+  await wake(a.page);
+  await a.msgs.getByRole("button", { name: "Join" }).click();
+  await poll(() => urls.length).toBe(1);
+  await poll(hashes).toHaveLength(1);
+  const link = a.bar.getByRole("link", { name: "Open the map" }),
+    plain = "https://thekeithlim.github.io/BMaps/#room=DRAGON-1234";
+  await link.click();
+  await poll(() => urls.length).toBe(2);
+  await link.click({ button: "middle" });
+  await poll(() => urls.length).toBe(3);
+  await link.focus();
+  await a.page.keyboard.press("Enter");
+  await poll(() => urls.length).toBe(4);
+  await poll(hashes).toHaveLength(4);
+  const ts = urls.map((u) => u.match(/^https:\/\/thekeithlim\.github\.io\/BMaps\/#room=DRAGON-1234&t=([0-9a-f]{32})$/)?.[1]);
+  expect(new Set(ts).size).toBe(4);
+  expect((await hashes()).sort()).toEqual(ts.map(hashOf).sort());
+  await expect(link).toHaveAttribute("href", plain); // a copied link carries no ticket
+  const kept = sql(`select coalesce(string_agg(x::text, ''), '') from cf_table_tickets x`) + sql(`select coalesce(string_agg(x::text, ''), '') from cf_table_members x`) + JSON.stringify(playOf(a.h)) + (await a.page.evaluate(() => JSON.stringify(localStorage)));
+  for (const x of ts) {
+    expect(sent.filter((q) => q.includes(x))).toEqual([]);
+    expect(kept).not.toContain(x);
+  }
+});
+
+test("with the database from before this, there's no roll to answer, and Join and the map link work as before", async ({ browser }) => {
+  const errors = [],
+    t = await dm(),
+    a = await heroOn(browser, "je", "Bors"),
+    urls = await catchMap(a.page),
+    called = [];
+  a.page.on("pageerror", (e) => errors.push(e.message));
+  await a.page.route(`${CLOUD}/rest/v1/rpc/cf_inbox`, async (r) => {
+    const { table_initiative, ...old } = await (await r.fetch({ url: `${PGRST}/rpc/cf_inbox` })).json();
+    return r.fulfill({ json: old });
+  });
+  await a.page.route(/cf_table_(ticket|roll)$/, (r) => (called.push(r.request().url()), r.fulfill({ status: 404, json: { code: "PGRST202", message: "no function" } })));
+  await wake(a.page);
+  await a.page.waitForTimeout(800);
+  await t.invite([a.h]);
+  await wake(a.page);
+  await a.msgs.getByRole("button", { name: "Join" }).click();
+  await poll(() => atTable(a.h)).toBe(t.id);
+  await t.init(a.h, "ask", "r1");
+  await wake(a.page);
+  await a.bar.getByRole("link", { name: "Open the map" }).click();
+  await poll(() => urls).toEqual(Array(2).fill("https://thekeithlim.github.io/BMaps/#room=DRAGON-1234"));
+  await expect(strip(a.page)).toHaveCount(0);
+  await a.page.getByRole("button", { name: /Roll initiative/ }).click();
+  await expect(a.page.locator(".roll-tray .cf-peek")).toContainText("Initiative");
+  expect([errors, called]).toEqual([[], []]);
+});
+
+for (const [name, opts] of [
+  ["1440 mouse", { viewport: { width: 1440, height: 900 } }],
+  ["1024 touch", { viewport: { width: 1024, height: 768 }, hasTouch: true }],
+  ["390 touch", PHONE],
+])
+  test(`initiative fits and works at ${name}`, async ({ browser }) => {
+    const touch = !!opts.hasTouch,
+      phone = opts === PHONE,
+      a = await heroOn(browser, "ze", "Bors", opts),
+      t = await dm(),
+      s = strip(a.page);
+    await sit(t, a);
+    const check = async (what) => {
+      expect(await a.page.evaluate(() => document.documentElement.scrollWidth - innerWidth), what).toBeLessThanOrEqual(0);
+      // The last roll flashes in the dice bar for a moment: judge it once that's over.
+      await a.page.evaluate(() => Promise.all(document.getAnimations().filter((x) => x.animationName === "cfPeek").map((x) => x.finished)));
+      expect(await contrastFailures(a.page), what).toEqual([]);
+      for (const l of [s, ...(await s.getByRole("button").all())]) {
+        const r = await l.boundingBox();
+        expect(r.x, what).toBeGreaterThanOrEqual(0);
+        expect(r.x + r.width, what).toBeLessThanOrEqual(opts.viewport.width);
+      }
+      for (const l of touch ? await s.getByRole("button").all() : []) expect((await l.boundingBox()).height, what).toBeGreaterThanOrEqual(44);
+      process.env.CF_SHOTS && (await a.page.screenshot({ path: `${process.env.CF_SHOTS}/${what}-${opts.viewport.width}.png` }));
+    };
+    // Whether a control can be pressed with the strip on screen: nothing lies over its middle.
+    const clear = async (l) => {
+      await l.evaluate((e) => e.scrollIntoView({ block: "center" }));
+      expect(await l.evaluate((e) => {
+        const r = e.getBoundingClientRect(),
+          x = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return e.contains(x);
+      }), await l.textContent()).toBe(true);
+    };
+    const controls = async (what) => {
+      const conds = a.page.locator(".cf-conds");
+      for (const l of [conds.getByRole("button", { name: "+ Prone" }), conds.getByRole("button", { name: "Add a level of exhaustion" })]) await clear(l);
+      // Scrolled down: the strip stays in view, below the pinned HP on a phone.
+      await expect(s).toBeInViewport({ ratio: 0.99 });
+      if (phone) {
+        const v = await a.page.locator(".cf-vitals").boundingBox(),
+          i = await s.boundingBox();
+        expect(i.y).toBeGreaterThanOrEqual(0);
+        expect(i.y + i.height).toBeLessThanOrEqual(v.y + 1);
+        expect(i.height).toBeLessThanOrEqual(130);
+      }
+      process.env.CF_SHOTS && (await a.page.screenshot({ path: `${process.env.CF_SHOTS}/${what}-${opts.viewport.width}.png` }));
+      await a.page.evaluate(() => scrollTo(0, 0));
+      for (const n of ["Damage", "Heal"]) await clear(a.page.getByRole("button", { name: n, exact: true }).locator("visible=true").first());
+      await a.page.evaluate(() => scrollTo(0, 0));
+    };
+    await t.init(a.h, "ask", "r1");
+    await wake(a.page);
+    await expect(s.getByRole("button")).toHaveCount(3);
+    // Seen at once, without scrolling: not behind the dice bar.
+    const box = await s.boundingBox();
+    expect(box.y + box.height).toBeLessThanOrEqual((await a.page.locator(".roll-tray").boundingBox()).y);
+    await check("init-ask");
+    await controls("init-ask-down");
+    const go = s.getByRole("button", { name: "Roll initiative (+2)" });
+    await (touch ? go.tap() : go.click());
+    await expect(s).toContainText(/Initiative \d+/);
+    await check("init-done");
+    await t.init(a.h, "next", "r1");
+    await wake(a.page);
+    await expect(s).toContainText("You're next");
+    await check("init-next");
+    await t.init(a.h, "turn", "r1");
+    await wake(a.page);
+    await expect(s).toContainText("Your turn");
+    await check("init-turn");
+    await controls("init-turn-down");
+    // On every view.
+    await view(a.page, "Gear");
+    await expect(s).toContainText("Your turn");
   });

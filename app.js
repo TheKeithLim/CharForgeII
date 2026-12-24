@@ -34987,10 +34987,13 @@ function ow({ children: n }) {
     }, []),
     N = Z.useMemo(
       () => ({
-        d20: (j, C) => {
-          const A = Ty(j, C, o);
-          return (y(Io(A), A), u("normal"), A);
+        // md: advantage or disadvantage for this roll, instead of the setting below.
+        // quiet: don't show it yet; show() does.
+        d20: (j, C, md, quiet) => {
+          const A = Ty(j, C, md || o);
+          return (quiet || y(Io(A), A), u("normal"), A);
         },
+        show: (A) => y(Io(A), A),
         damage: (j, C, X) => {
           const A = Ey(j, C, c, Math.random, ia().crits, X);
           return (A && y(Io(A), A), d(!1), A);
@@ -39767,7 +39770,8 @@ function CfQuickNav({ spells: sp }) {
     ],
   });
 }
-function CfVitals({ d: n, play: o, setPlay: u }) {
+// top: shown above the strip, and pinned with it.
+function CfVitals({ d: n, play: o, setPlay: u, top }) {
   const c = pr(),
     [v, setV] = Z.useState(""),
     [msg, setMsg] = Z.useState(""),
@@ -39816,8 +39820,7 @@ function CfVitals({ d: n, play: o, setPlay: u }) {
         className: "cf-vsentinel",
         "aria-hidden": !0,
       }),
-      l.jsxs("div", {
-        ref: vbox,
+      l.jsxs("div", { ref: vbox, className: "cf-pin", children: [top, l.jsxs("div", {
         className: `cf-vitals no-print ${cur === 0 ? "down" : ""} ${stuck ? "stuck" : ""} ${open ? "open" : ""}`,
         "aria-label": "Quick combat numbers",
         children: [
@@ -39932,7 +39935,7 @@ function CfVitals({ d: n, play: o, setPlay: u }) {
           }),
           msg && l.jsx("p", { className: "small cf-vmsg", children: msg }),
         ],
-      }),
+      })] }),
     ],
   });
 }
@@ -40871,6 +40874,9 @@ const cfCloud = (() => {
     outbox: [], sentIds: {}, parties: [],
     // The DM tables this profile's heroes are at, and the ones it blocked.
     tables: [], blocked: null,
+    // Initiative rolled here that the server doesn't have yet, by hero, so the
+    // same roll is sent after a reload. init: whether the database knows initiative.
+    rolls: {}, init: !1,
   });
   let st = (() => {
     try {
@@ -40894,8 +40900,9 @@ const cfCloud = (() => {
     invites = [],
     tinv = [],
     asks = [],
-    late = []; // table changes over a day old: the player decides
-  const clear = () => (invites = tinv = asks = late = []);
+    late = [], // table changes over a day old: the player decides
+    inits = []; // what DMs' maps say about these heroes' initiative
+  const clear = () => (invites = tinv = asks = late = inits = []);
   const subs = new Set();
   const save = () => {
     try {
@@ -40996,7 +41003,7 @@ const cfCloud = (() => {
   const sum = (c) => {
     try {
       const m = hl(c);
-      return { max: m.maxHp.value, ac: m.ac.value, speed: m.speed.value, darkvision: m.darkvision };
+      return { max: m.maxHp.value, ac: m.ac.value, speed: m.speed.value, darkvision: m.darkvision, initiative: m.initiative.value };
     } catch {
       return void 0;
     }
@@ -41149,6 +41156,7 @@ const cfCloud = (() => {
     });
     fxTick();
     st.outbox.length && (await flush());
+    for (const h of Object.keys(st.rolls)) await sendRoll(h);
     await inboxTick();
     skip.size && kick(800);
   }
@@ -41360,6 +41368,13 @@ const cfCloud = (() => {
     st.blocked = res?.blocked || null;
     tinv = res?.table_invites || [];
     asks = res?.asks || [];
+    // This answer may have been on its way since before a roll was stored.
+    const li = res?.table_initiative;
+    st.init = Array.isArray(li);
+    inits = (li || []).map((x) => {
+      const y = x.total == null && inits.find((z) => z.hero === x.hero && z.roll_id === x.roll_id);
+      return y ? { ...x, total: y.total } : x;
+    });
     listen();
     // Both kinds in the order they were sent, which matters at 0 HP and at full HP.
     const tev = [...(res?.table_events || []), ...(res?.table_conditions || [])],
@@ -41451,6 +41466,40 @@ const cfCloud = (() => {
     fxSync(res?.fx);
     hpSync([...(res?.hp || []), ...tev.filter((e) => e.status === "applied")].sort((a, b) => a.id - b.id));
     emit();
+  }
+  // Send a hero's kept initiative roll. The map may have a total already; what
+  // comes back is the one that counts. Returns it, or null if it wasn't taken.
+  async function sendRoll(h) {
+    const r = st.rolls[h];
+    if (!r || !me()) return null;
+    const done = () => st.rolls[h] === r && (delete st.rolls[h], save());
+    try {
+      const x = await api("cf_table_roll", { p_profile: me(), p_hero: h, p_roll_id: r.id, p_die: r.die, p_total: r.total, p_mode: r.mode });
+      inits = inits.map((y) => (y.hero === h && y.roll_id === x.roll_id ? { ...y, state: x.state, total: x.total } : y));
+      (done(), emit());
+      return x;
+    } catch (e) {
+      if (isNet(e)) ((r.late = !0), save(), kick(5e3));
+      else {
+        done();
+        toast({ about: h + " initiative", hero: h, msg: `Your roll of ${r.total} for initiative wasn't used: the DM isn't asking for that roll any more.`, ttl: 3e4 });
+        kick(150);
+      }
+      emit();
+      return null;
+    }
+  }
+  // Tell the database the hash of a ticket the map was opened with. If it doesn't
+  // get there, the map just doesn't know whose player opened it.
+  async function sendTicket(h, t) {
+    const hash = await sha("cf-ticket:" + t);
+    for (const ms of [1500, 5e3, 2e4, 0])
+      try {
+        return void (await api("cf_table_ticket", { p_profile: me(), p_hero: h, p_hash: hash }));
+      } catch (e) {
+        if (!isNet(e) || !ms) return;
+        await new Promise((ok) => setTimeout(ok, ms));
+      }
   }
   // A change from a DM's table: claim it, then change the hero.
   async function takeTable(ev) {
@@ -41853,7 +41902,30 @@ const cfCloud = (() => {
     leaveParty: (h) => partyAct(h, "cf_party_leave", {}),
     // DM tables: where a hero is, answering an invite, leaving, blocking.
     tableOf: (h) => (me() && (st.tables || []).find((t) => t.hero === h)) || null,
-    async answerTable(i, yes, sw) {
+    // The map's address for a table, with a new ticket if the database takes them.
+    mapLink(room, channel) {
+      const u = cfMapUrl(room, channel);
+      if (!u || !st.init) return { u };
+      const t = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+      return { u: `${u}&t=${t}`, t };
+    },
+    sendTicket: (h, t) => void (t && sendTicket(h, t).catch(() => {})),
+    // A hero's initiative at its table, with a roll that isn't in yet as "mine".
+    initOf(h) {
+      if (!me() || !(st.tables || []).some((t) => t.hero === h)) return null;
+      const i = inits.find((x) => x.hero === h),
+        r = st.rolls[h];
+      if (r && (!i || i.roll_id === r.id) && i?.total == null) return { ...i, mine: r };
+      return i || null;
+    },
+    // Answer the map with a roll from the sheet's dice. A roll is made once.
+    rollInit(h, id, a) {
+      if (st.rolls[h]?.id === id) return Promise.resolve(null);
+      st.rolls[h] = { id, die: a.kept, total: Math.max(-30, Math.min(80, Math.round(a.total))), mode: { advantage: "adv", disadvantage: "dis" }[a.mode] || "normal" };
+      (save(), emit());
+      return sendRoll(h);
+    },
+    async answerTable(i, yes, sw, ticket) {
       try {
         const r = await api("cf_table_answer", { p_profile: me(), p_invite: i.id, p_accept: yes, p_move: !!i.at, p_switch: !!sw });
         if (r?.table && !r.ok) {
@@ -41866,6 +41938,7 @@ const cfCloud = (() => {
       }
       ((tinv = tinv.filter((x) => x.id !== i.id)), emit());
       if (!yes) return;
+      this.sendTicket(i.hero, ticket);
       await inboxTick().catch(() => {});
       mine(i.hero) && (await partyLoad(i.hero).catch(() => {}));
       kick(150);
@@ -41876,7 +41949,8 @@ const cfCloud = (() => {
     },
     async leaveTable(h) {
       await api("cf_table_leave", { p_profile: me(), p_hero: h });
-      ((st.tables = st.tables.filter((t) => t.hero !== h)), (late = late.filter((e) => e.to_hero !== h)), save(), emit(), kick(150));
+      delete st.rolls[h];
+      ((st.tables = st.tables.filter((t) => t.hero !== h)), (inits = inits.filter((x) => x.hero !== h)), (late = late.filter((e) => e.to_hero !== h)), save(), emit(), kick(150));
     },
     startTableParty: (h, name) => partyAct(h, "cf_table_start_party", { p_name: name }).finally(() => kick(150)),
     async answerAsk(a, yes) {
@@ -43147,12 +43221,30 @@ function CfTableBar({ c }) {
     t = cfCloud.tableOf(c.id);
   if (!t) return null;
   const u = cfMapUrl(t.room, t.channel);
+  // The link gets a new ticket just for this opening, so a copied link has none.
+  const go = (e) => {
+    const a = e.currentTarget,
+      x = cfCloud.mapLink(t.room, t.channel);
+    if (!x.t) return;
+    a.href = x.u;
+    setTimeout(() => (a.href = u), 0);
+    cfCloud.sendTicket(c.id, x.t);
+  };
   return l.jsxs("section", {
     className: "cf-table no-print",
     "aria-label": "DM's table",
     children: [
       l.jsxs("span", { className: "cf-table-name", children: ["At table “", t.name, "”"] }),
-      u && l.jsx("a", { className: "btn small", href: u, target: "_blank", rel: "noopener", children: "Open the map" }),
+      u &&
+        l.jsx("a", {
+          className: "btn small",
+          href: u,
+          target: "_blank",
+          rel: "noopener",
+          onClick: go,
+          onAuxClick: (e) => e.button === 1 && go(e),
+          children: "Open the map",
+        }),
       l.jsx("button", {
         type: "button",
         className: "btn small ghost",
@@ -43173,6 +43265,52 @@ function CfTableBar({ c }) {
       err && l.jsx("span", { className: "cf-party-err small", role: "alert", children: err }),
     ],
   });
+}
+// Initiative at the DM's table: the roll it asks for, the total that counts, and
+// whose turn it is. It pins under the header (on a phone, with the HP strip)
+// while there's something to do.
+function cfInitGo(d, h, i, bonus, md) {
+  const a = d.d20("Initiative", bonus, md, !0);
+  // Shown in the dice tray only if it's the one that counts.
+  cfCloud.rollInit(h, i.roll_id, a).then((x) => x && x.by === "sheet" && x.die === a.kept && x.total === a.total && d.show(a));
+}
+const cfInitAsk = (i) => !!i && i.state === "ask" && i.total == null && !i.mine;
+function CfInitiative({ c, m }) {
+  useCloud();
+  const d = pr(),
+    i = cfCloud.initOf(c.id);
+  if (!d || !cfCloud.tableOf(c.id)) return null;
+  // What screen readers hear. It stays while the hero is at a table: a line that
+  // appears together with its text often isn't read out.
+  const said = (t) => l.jsx("span", { role: "status", className: "sr-only cf-init-said", children: t }, "said");
+  if (!i) return said("");
+  const ask = cfInitAsk(i),
+    turn = i.state === "turn" ? "Your turn" : i.state === "next" ? "You're next" : null,
+    b = m.initiative.value,
+    res = i.total != null ? `Initiative ${i.total}` : null;
+  if (!ask && !turn && !res && !i.mine) return said("");
+  const late = i.mine?.late ? `You rolled ${i.mine.total}` : null,
+    say = [turn || (ask ? "Roll for initiative!" : null), res || late].filter(Boolean).join(" · ");
+  const btn = (t, md, cls) =>
+    l.jsx("button", { type: "button", className: "btn small" + (cls || ""), onClick: () => cfInitGo(d, c.id, i, b, md), children: t }, t);
+  return [said(say), l.jsxs("section", {
+    className: `cf-init no-print ${ask || turn ? "on" : ""} ${i.state === "turn" ? "turn" : ""}`,
+    "aria-label": "Initiative",
+    children: [
+      l.jsxs("span", {
+        children: [
+          l.jsx("strong", { children: turn || (ask ? "Roll for initiative!" : res || late || "Rolling…") }),
+          turn && res && l.jsx("span", { children: ` · ${res}` }),
+          i.mine?.late && l.jsx("span", { children: turn ? ` · You rolled ${i.mine.total}, not sent yet` : ". It's sent as soon as you're connected." }),
+        ],
+      }),
+      ask &&
+        l.jsxs("span", {
+          className: "cf-init-acts",
+          children: [btn(`Roll initiative (${Pe(b)})`, null, " primary"), btn("Advantage", "advantage"), btn("Disadvantage", "disadvantage")],
+        }),
+    ],
+  }, "init")];
 }
 function CfParty({ c }) {
   const v = useCloud(),
@@ -44368,7 +44506,7 @@ function CfPartyToasts() {
         className: "cf-tinv",
         children: [
           l.jsx("p", {
-            children: `Who sent this isn't verified: join only if you're expecting it. Joining lets this DM see ${i.hero_name}'s portrait, HP, AC, speed, darkvision, conditions and concentration, and change ${i.hero_name}'s HP and conditions, until you leave.`,
+            children: `Who sent this isn't verified: join only if you're expecting it. Joining lets this DM see ${i.hero_name}'s portrait, HP, AC, speed, darkvision, initiative, conditions and concentration, and change ${i.hero_name}'s HP and conditions, until you leave.`,
           }),
           i.at && l.jsxs("p", { children: [l.jsx("b", { children: `${i.hero_name} leaves table “${i.at}”` }), " by joining this one."] }),
           i.party &&
@@ -44389,9 +44527,9 @@ function CfPartyToasts() {
           i.at ? "Leave and join" : "Join",
           () => {
             // Opened on the tap itself, or phones block it.
-            const u = cfMapUrl(i.room, i.channel);
-            u && window.open(u, "_blank", "noopener");
-            return cfCloud.answerTable(i, !0, sw[i.id]);
+            const x = cfCloud.mapLink(i.room, i.channel);
+            x.u && window.open(x.u, "_blank", "noopener");
+            return cfCloud.answerTable(i, !0, sw[i.id], x.t);
           },
         ],
         ["Decline", () => cfCloud.answerTable(i, !1)],
@@ -44832,7 +44970,12 @@ function CfBand({ m, play, setPlay, c, update }) {
       l.jsx("button", {
         type: "button",
         className: "cf-initb",
-        onClick: () => d?.d20("Initiative", m.initiative.value),
+        // Answers the DM's map if it's asking for a roll.
+        onClick: () => {
+          const i = cfCloud.initOf(c.id);
+          if (d && cfInitAsk(i)) cfInitGo(d, c.id, i, m.initiative.value);
+          else d?.d20("Initiative", m.initiative.value);
+        },
         title: cfTitleOf("Initiative", m.initiative),
         "aria-label": `Initiative ${Pe(m.initiative.value)}. Roll initiative`,
         children: Pe(m.initiative.value),
@@ -46047,7 +46190,7 @@ function Ow({
       }),
       l.jsx(CfTableBar, { c: n }),
       l.jsx(CfXp, { c: n, update: o }),
-      l.jsx(CfVitals, { d: m, play: n.play, setPlay: j }),
+      l.jsx(CfVitals, { d: m, play: n.play, setPlay: j, top: l.jsx(CfInitiative, { c: n, m }) }),
       l.jsx(CfViewTabs, {
         v,
         setV,
