@@ -1017,7 +1017,14 @@ const hpOf = (h) => JSON.parse(sql(`select json_build_object('hp', coalesce((dat
 async function catchMap(page) {
   const urls = [];
   await page.context().route("https://thekeithlim.github.io/**", (r) => r.fulfill({ contentType: "text/html", body: "map" }));
-  page.context().on("page", (p) => p.waitForURL(/thekeithlim/).then(() => (urls.push(p.url()), p.close()), () => {}));
+  // The address is what matters, not whether the page finished loading. A tab
+  // that never gets one is listed with the reason, so a test can't miss it.
+  page.context().on("page", (p) =>
+    p.waitForURL(/thekeithlim/, { waitUntil: "commit", timeout: 10_000 }).then(
+      () => (urls.push(p.url()), p.close().catch(() => {})),
+      (e) => urls.push(`no map: ${p.url()} ${e.message}`),
+    ),
+  );
   return urls;
 }
 
@@ -1641,14 +1648,16 @@ test("opening the map gives it a new ticket each time, which never goes to the d
   await poll(hashes).toHaveLength(1);
   const link = a.bar.getByRole("link", { name: "Open the map" }),
     plain = "https://thekeithlim.github.io/BMaps/#room=DRAGON-1234";
-  await link.click();
-  await poll(() => urls.length).toBe(2);
-  await link.click({ button: "middle" });
-  await poll(() => urls.length).toBe(3);
-  await link.focus();
-  await a.page.keyboard.press("Enter");
-  await poll(() => urls.length).toBe(4);
-  await poll(hashes).toHaveLength(4);
+  // Each way of opening it: the sheet sends a hash, and a tab opens.
+  for (const [n, open] of [
+    [2, () => link.click()],
+    [3, () => link.click({ button: "middle" })],
+    [4, () => link.press("Enter")],
+  ]) {
+    await open();
+    await poll(hashes).toHaveLength(n);
+    await poll(() => urls).toHaveLength(n);
+  }
   const ts = urls.map((u) => u.match(/^https:\/\/thekeithlim\.github\.io\/BMaps\/#room=DRAGON-1234&t=([0-9a-f]{32})$/)?.[1]);
   expect(new Set(ts).size).toBe(4);
   expect((await hashes()).sort()).toEqual(ts.map(hashOf).sort());
