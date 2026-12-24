@@ -153,7 +153,7 @@ test("a table can't see or change a hero until its player joins, or after it lea
   expect((await answer(a, inv.id)).body.ok).toBe(true);
   const r = await t.read();
   expect(r.invites[0].status).toBe("joined");
-  expect(r.heroes).toEqual([{ id: a.h, name: "Bors", portrait: hash, joined_at: expect.any(String), updated_at: expect.any(String), hp: 20, temp: 0, ward: 0, max: 30, ac: 16, speed: 30, darkvision: 60, now: { hp: 20, temp: 0, ward: 0 } }]);
+  expect(r.heroes).toEqual([{ id: a.h, name: "Bors", portrait: hash, joined_at: expect.any(String), updated_at: expect.any(String), hp: 20, temp: 0, ward: 0, max: 30, ac: 16, speed: 30, darkvision: 60, conditions: [], exhaustion: 0, concentration: null, now: { hp: 20, temp: 0, ward: 0, conditions: [], concentration: null } }]);
   expect(JSON.stringify(r)).not.toContain("secret");
   expect(await t.call("portraits", { p_hashes: [hash, "f".repeat(64)] })).toEqual({ [hash]: "data:image/png;base64,AAAA" });
   expect(await t.invite([a.h])).toEqual({ invited: 0, skipped: [{ id: a.h, why: "joined" }] });
