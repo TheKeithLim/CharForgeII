@@ -78,7 +78,7 @@ The tests (in `tests/`) cover the things that have broken before:
   database that isn't updated yet
 - DM tables (`tests/tables.spec.mjs`): the DM's calls and their errors,
   inviting, joining, leaving and blocking, damage applied once with two
-  devices open, late changes, no jump in HP while a sheet saves, the table's
+  devices open, conditions, late changes, no jump in HP while a sheet saves, the table's
   party, and the app with a database that isn't updated yet
 - party sends (`tests/party2.spec.mjs`): healing, temporary HP and items
   between party members, applied once with two of the target's devices open,
@@ -151,14 +151,18 @@ heroes or whole parties to it, with the `cf_table_*` functions in
 the database keeps only a hash of it. The player joins, declines or blocks the
 table from a message on the sheet. Until they join, and after they leave, the
 table can find a hero by name but can't see or change it. While they're
-joined, the DM sees the hero's HP, AC, speed, darkvision and portrait, and can
-send damage and healing. The hero's own devices claim and apply those, once,
+joined, the DM sees the hero's HP, AC, speed, darkvision, conditions,
+exhaustion, concentration and portrait, and can send damage and healing, set or
+clear conditions, and end concentration (never start it, or change exhaustion). The hero's own devices claim and apply those, once,
 like party sends below. The sheet shows the table on every view, with Leave.
 
 The map reads the table every few seconds (`cf_table_read`). It gets each
 hero's saved HP, the changes that aren't in it yet, and `now`, the HP with
 those applied. All of it comes from one moment, so HP never jumps while a sheet
-saves; keep that read in one `stable` function. The DM's functions return
+saves; keep that read in one `stable` function. Conditions work the same way
+but stay apart (`waiting_conditions`, and `table_conditions` in `cf_inbox`), so
+nothing that expects HP changes reads one. The last change to a condition
+counts, and one that no device has saved after 24 hours is dropped. The DM's functions return
 `{"error": "cf:..."}` instead of failing.
 
 **Helping each other.** In a party, the Turn view lists your allies, most hurt
@@ -212,7 +216,7 @@ the project: 1,000 profiles (deleted ones count until they're gone for good), 30
 heroes a profile, 64 KB a hero, 300 portraits, 500 history copies a day (40 for
 any one profile), 1,500 saves and other changes a minute (60 for any one
 profile), 200 parties (closed ones count for 30 days; 3 for any one profile), 8
-heroes a party, 5 waiting invites a hero, 500 DM tables (20 heroes, 60 HP changes a minute and 600 a day each), 30 searches a minute for any one
+heroes a party, 5 waiting invites a hero, 500 DM tables (20 heroes, 60 HP and condition changes a minute and 600 a day each), 30 searches a minute for any one
 profile, and 10,000 party log lines (sends included) a day (600 for any one party). Normal use stays far inside the free tier's 500 MB (a hero
 is a few KB), but nothing without passwords can stop someone determined from
 filling the caps; if that happens, delete the junk in the Table Editor. Free Supabase projects pause after about a week unused; un-pause yours

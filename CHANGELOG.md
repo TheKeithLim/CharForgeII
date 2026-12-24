@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Conditions at a DM table
+- While a hero is at a table, its DM's map shows the hero's conditions, exhaustion and concentration. The DM can set or clear a condition, and the sheet says "DM: Poisoned" or "DM: Poisoned ended". The player can still change them on the sheet; the last change counts.
+- The DM can end concentration, with everything the spell was holding on other heroes, but can't start it. If the hero has moved on to another spell, nothing happens. Exhaustion is changed only on the sheet.
+- A change waits up to 24 hours for a device, then it's dropped. Conditions aren't in the party log.
+- The invite to a table now says that the DM can see and change conditions.
+- Database: run `supabase/schema.sql` again. Until then the DM can't see or change conditions, and everything else works as before. Copies of the app from before this ignore them.
+
 ### DM tables
 - A DM's map (BMaps) can invite heroes and parties to its table. The sheet shows the invite with the table's name, says that the sender isn't verified and what joining allows, and offers **Join**, **Decline** and **Block**. Join opens the map in a new tab. Invites end after 12 hours, when the DM closes the room, or when the map has been closed for 5 minutes.
 - While a hero is at a table, its DM sees the hero's name, portrait, HP, AC, speed and darkvision, and can damage or heal it. It applies once, however many devices are open, by the same rules as the Damage and Heal buttons, and the sheet says "DM: 8 damage". It's in the party log too.
