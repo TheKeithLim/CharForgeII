@@ -1649,6 +1649,35 @@ test("opening the map gives it a new ticket each time, which never goes to the d
   const link = a.bar.getByRole("link", { name: "Open the map" }),
     plain = "https://thekeithlim.github.io/BMaps/#room=DRAGON-1234";
   // Each way of opening it: the sheet sends a hash, and a tab opens.
+  // Temporary: does a link with no code on it open the same way here?
+  const tabs = [],
+    z = Date.now();
+  a.page.context().on("page", (q) => {
+    const L = (...x) => tabs.push([Date.now() - z, ...x]);
+    L("tab", q.url());
+    q.on("framenavigated", (f) => L("at", f.url().slice(0, 60)));
+    q.on("request", (x) => L("asks", x.url()));
+    q.on("requestfailed", (x) => L("failed", x.failure()?.errorText));
+    q.on("crash", () => L("crash"));
+    q.on("close", () => L("closed"));
+  });
+  await a.page.evaluate(() => {
+    document.body.insertAdjacentHTML("afterbegin", '<a id="plain-test" target="_blank" rel="noopener" style="position:fixed;top:0;left:0;z-index:9999;background:#fff" href="https://thekeithlim.github.io/BMaps/#room=PLAIN">plain</a>');
+    addEventListener("auxclick", (e) => console.log("AUX", e.button, e.target.href?.replace(/t=.*/, "t=x"), e.defaultPrevented));
+  });
+  a.page.on("console", (m) => m.text().startsWith("AUX") && tabs.push([Date.now() - z, m.text()]));
+  const at = [];
+  for (const l of ["plain", "app", "plain", "app", "plain", "app"]) {
+    const was = urls.length;
+    tabs.push([Date.now() - z, l]);
+    await (l === "plain" ? a.page.locator("#plain-test") : link).click({ button: "middle" });
+    await poll(() => urls.length).toBe(was + 1);
+    at.push(l + ": " + urls.at(-1).replace(/t=.*/, "t=x").slice(0, 70));
+  }
+  console.log("DIAG " + JSON.stringify(at) + "\nDIAG " + JSON.stringify(tabs));
+  await a.page.locator("#plain-test").evaluate((e) => e.remove());
+  urls.splice(1);
+  sql(`delete from cf_table_tickets where hero_id = '${a.h}' and hash <> '${hashOf(urls[0].split("&t=")[1])}'`);
   for (const [n, open] of [
     [2, () => link.click()],
     [3, () => link.click({ button: "middle" })],
