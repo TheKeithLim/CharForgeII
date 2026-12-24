@@ -98,7 +98,7 @@ export async function device(browser, opts = {}) {
       await r.fulfill({ response: res });
     } catch (e) {
       await r.abort().catch(() => {});
-      if (!/browser context|Target .*closed|Test ended|has been closed/i.test(String(e?.message))) throw e;
+      if (!/browser context|Target .*closed|Test ended|has been closed|(context|response has been) disposed/i.test(String(e?.message))) throw e;
     }
   });
   return ctx.newPage();

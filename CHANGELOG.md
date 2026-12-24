@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### DM tables
+- A DM's map (BMaps) can invite heroes and parties to its table. The sheet shows the invite with the table's name, says that the sender isn't verified and what joining allows, and offers **Join**, **Decline** and **Block**. Join opens the map in a new tab. Invites end after 12 hours, when the DM closes the room, or when the map has been closed for 5 minutes.
+- While a hero is at a table, its DM sees the hero's name, portrait, HP, AC, speed and darkvision, and can damage or heal it. It applies once, however many devices are open, by the same rules as the Damage and Heal buttons, and the sheet says "DM: 8 damage". It's in the party log too.
+- A change that waited up to 24 hours for a device applies by itself and says how old it is. An older one asks: **Apply** or **Ignore**. After 14 days it's dropped.
+- The sheet always shows the table, with **Open the map** and **Leave**. A hero is at one table at a time and stays between sessions; a table unused for 30 days lets its heroes go. Leaving drops changes that haven't arrived.
+- The table's party: one started from the table adds heroes as they join. In a party that already existed, whoever runs it is asked about each hero. A hero in another party stays there unless its player chooses to switch.
+- **Invites off** covers tables too. Blocked tables can be unblocked on the Profiles page.
+- Database: run `supabase/schema.sql` again. Until then nothing about tables shows. Copies of the app from before this don't see damage from a table; it waits for an up-to-date one. Speed and darkvision reach the DM after a hero's next change.
+
 ### Party invites
 - Whoever started a party now finds heroes by name (the hero's or the player's, 3 letters or more) and invites them, instead of adding them. The player gets a message on the sheet with **Accept** and **Decline**. Invites wait 12 hours, at most 5 for one hero, and can be taken back. A hero in another party is asked before leaving it.
 - **Invites off**, on the Profiles page, stops new invites to that profile's heroes.

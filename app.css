@@ -11243,3 +11243,76 @@ html:root .cf-play .cf-party-found li > :last-child {
     min-height: 44px;
   }
 }
+
+/* DM tables: the invite's small print, the bar on the sheet, blocked tables (Profiles) */
+.cf-ptoasts {
+  max-height: calc(100vh - 90px);
+  overflow-y: auto;
+}
+.cf-ptoast > span:first-child,
+.cf-tinv,
+.cf-table-name,
+.cf-blocked li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cf-tinv {
+  flex-basis: 100%;
+  font-size: 14px;
+}
+.cf-tinv p {
+  margin: 0 0 6px;
+}
+.cf-tinv label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+.cf-tinv input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+}
+.cf-ptoast-acts {
+  flex-wrap: wrap;
+}
+html:root .cf-play .cf-table {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0.4rem 0;
+}
+html:root .cf-play .cf-table-name {
+  flex: 1 1 12rem;
+  font-weight: 600;
+}
+.cf-blocked ul {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+.cf-blocked li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+}
+.cf-blocked .btn {
+  flex: none;
+}
+@media (any-pointer: coarse) {
+  html:root .cf-play .cf-table .btn,
+  .cf-blocked .btn,
+  .cf-tinv label {
+    min-height: 44px;
+  }
+  html:root .cf-play .cf-table a.btn {
+    display: inline-flex;
+    align-items: center;
+  }
+}
