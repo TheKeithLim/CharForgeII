@@ -14381,6 +14381,56 @@ const Ls = 20,
       1,
       n.level - (n.multiclass ?? []).reduce((o, u) => o + u.level, 0),
     );
+// XP levelling. c.levelling is "xp" or "milestone"; heroes from before this
+// existed have neither and count as milestone. c.xp is missing until it's typed
+// or earned, and then the hero has the minimum for their level. Nothing is added
+// to a hero who doesn't use it, so old heroes aren't all uploaded again.
+const cfXpAt = [
+    0, 300, 900, 2700, 6500, 14e3, 23e3, 34e3, 48e3, 64e3, 85e3, 1e5, 12e4, 14e4,
+    165e3, 195e3, 225e3, 265e3, 305e3, 355e3,
+  ], // XP needed for levels 1 to 20
+  cfXpMax = 9999999,
+  cfXpKeep = 20, // entries kept in the history
+  cfXpFmt = (n) => n.toLocaleString("en-US"),
+  cfXpClamp = (n) => Math.min(cfXpMax, Math.max(0, Math.round(n))),
+  cfXpOn = (c) => c.levelling === "xp",
+  cfXpOf = (c) => c.xp ?? cfXpAt[c.level - 1],
+  // The highest level this much XP is enough for.
+  cfXpLevel = (xp) => cfXpAt.filter((x) => x <= xp).length,
+  cfXpReady = (c) => cfXpOn(c) && !!c.classId && cfXpLevel(cfXpOf(c)) > c.level;
+// "450", "+1,800" or "-50" as a number; null if it's anything else, or 0.
+function cfXpParse(t) {
+  const m = String(t).trim().replace(/[,\s]/g, "").replace(/^[\u2212\u2013]/, "-");
+  return /^[+-]?\d{1,7}$/.test(m) && Number(m) ? Number(m) : null;
+}
+// Changes to a hero: add (or take off) XP, and undo the latest entry. The entry
+// holds what really changed, so undoing a correction that stopped at 0 is exact.
+function cfXpAdd(c, n, note) {
+  const was = cfXpOf(c),
+    xp = cfXpClamp(was + n),
+    t = String(note || "").trim().slice(0, 80);
+  return xp === was
+    ? {}
+    : { xp, xpLog: [{ at: Date.now(), n: xp - was, ...(t ? { note: t } : {}) }, ...(c.xpLog || [])].slice(0, cfXpKeep) };
+}
+function cfXpUndo(c) {
+  const [e, ...xpLog] = c.xpLog || [];
+  return e ? { xp: cfXpClamp(cfXpOf(c) - e.n), xpLog } : {};
+}
+// The XP fields of a saved or imported hero, dropping anything malformed.
+function cfXpClean(u) {
+  const ok = (x) => typeof x == "number" && Number.isFinite(x);
+  return {
+    levelling: ["xp", "milestone"].includes(u.levelling) ? u.levelling : void 0,
+    xp: ok(u.xp) ? cfXpClamp(u.xp) : void 0,
+    xpLog: Array.isArray(u.xpLog)
+      ? u.xpLog
+          .filter((e) => e && ok(e.n) && ok(e.at))
+          .slice(0, cfXpKeep)
+          .map((e) => ({ at: e.at, n: e.n, ...(typeof e.note == "string" && e.note ? { note: e.note.slice(0, 80) } : {}) }))
+      : void 0,
+  };
+}
 function $y(n, o = !0) {
   if (!n || typeof n != "object") throw new Error("Not a character object");
   const u = n;
@@ -14390,6 +14440,7 @@ function $y(n, o = !0) {
   return {
     ...c,
     ...u,
+    ...cfXpClean(u),
     id: o && typeof u.id == "string" ? u.id : c.id,
     level: Math.min(Ls, Math.max(1, Number(u.level) || 1)),
     multiclass: Array.isArray(u.multiclass)
@@ -14460,6 +14511,7 @@ const cy = qy,
     encumbrance: "standard",
     spellLinks: !0,
     startingLevel: 1,
+    levelling: "xp",
     feats: !0,
     variantHuman: !0,
     multiclass: !0,
@@ -14490,6 +14542,7 @@ function Sm(n) {
       20,
       Math.max(1, Math.round(Number(o.startingLevel) || 1)),
     ),
+    levelling: u(o.levelling, ["xp", "milestone"], "xp"),
     feats: o.feats !== !1,
     variantHuman: o.variantHuman !== !1,
     multiclass: o.multiclass !== !1,
@@ -14549,6 +14602,7 @@ function In(n = cc) {
     n.multiclass || o.push("No multiclassing"),
     n.startingLevel !== 1 &&
       o.push(`New characters start at level ${n.startingLevel}`),
+    n.levelling === "milestone" && o.push("New characters level by milestone"),
     o
   );
 }
@@ -22703,6 +22757,7 @@ function b0() {
         N = {
           ...Uy(),
           level: y.startingLevel,
+          levelling: y.levelling,
           abilityMethod: y.abilityMethods.includes("standard")
             ? "standard"
             : y.abilityMethods[0],
@@ -25879,6 +25934,30 @@ function W0({ rules: n, setRules: o, onBack: u }) {
           ],
         }),
       }),
+      l.jsx(Wl, {
+        title: "Levelling",
+        page: 15,
+        intro:
+          "What new characters start with. Each character's own choice is in the builder, next to its level; changing this doesn't change characters you already have.",
+        children: l.jsx(Ji, {
+          name: "levelling",
+          value: n.levelling,
+          onChange: (y) => m("levelling", y),
+          options: [
+            {
+              value: "xp",
+              label: "XP",
+              help: "Heroes earn experience points and level up when they have enough.",
+              official: !0,
+            },
+            {
+              value: "milestone",
+              label: "Milestone",
+              help: "No XP to track: the DM says when everyone levels up.",
+            },
+          ],
+        }),
+      }),
       l.jsxs(Wl, {
         title: "Ability score methods",
         page: 13,
@@ -27930,7 +28009,15 @@ function pj({ c: n, d: o }) {
           }),
           l.jsxs("div", {
             children: [
-              l.jsx("dd", { children: " " }),
+              l.jsx("dd", {
+                children: cfXpOn(n)
+                  ? cfXpOf(n)
+                    ? cfXpFmt(cfXpOf(n))
+                    : " "
+                  : n.levelling === "milestone"
+                    ? "Milestone"
+                    : " ",
+              }),
               l.jsx("dt", { children: "Experience points" }),
             ],
           }),
@@ -30758,6 +30845,64 @@ const Bj = {
   rolledMin: "roll your hit die, but take the average if you roll lower.",
   max: "the maximum of your hit die.",
 };
+// Builder, next to Level: XP or milestone, and the XP the hero has.
+function CfLevelling({ c, update, guided }) {
+  const on = cfXpOn(c),
+    xp = cfXpOf(c),
+    can = cfXpLevel(xp),
+    [txt, setTxt] = Z.useState(null), // what's being typed
+    pick = (v) => l.jsxs("label", {
+      children: [
+        l.jsx("input", { type: "radio", checked: on === (v === "xp"), onChange: () => update({ levelling: v }) }),
+        v === "xp" ? " XP" : " Milestone",
+      ],
+    });
+  return l.jsxs(l.Fragment, {
+    children: [
+      l.jsxs("fieldset", {
+        className: "field inline-radio",
+        children: [l.jsx("legend", { children: "Levelling" }), pick("xp"), pick("milestone")],
+      }),
+      on &&
+        l.jsxs("label", {
+          className: "field small cf-xp-now",
+          children: [
+            l.jsx("span", { children: "Current XP" }),
+            l.jsx("input", {
+              type: "number",
+              inputMode: "numeric",
+              min: 0,
+              max: cfXpMax,
+              "aria-label": "Current XP",
+              value: txt ?? xp,
+              onChange: (e) => {
+                const t = e.target.value;
+                // Empty: back to the minimum for the level, following it.
+                (setTxt(t), update({ xp: t === "" ? void 0 : cfXpClamp(Number(t) || 0) }));
+              },
+              onBlur: () => setTxt(null),
+            }),
+            l.jsx("span", {
+              className: "muted small",
+              children:
+                can > c.level
+                  ? `Enough for level ${can}`
+                  : c.level < Ls
+                    ? `Level ${c.level + 1} at ${cfXpFmt(cfXpAt[c.level])}`
+                    : "Highest level",
+            }),
+          ],
+        }),
+      guided &&
+        l.jsx("p", {
+          className: "muted small cf-xp-help",
+          children: on
+            ? "XP: you earn experience points for adventuring, and level up when you have enough. Ask your DM which way they play."
+            : "Milestone: there's no XP to track. Your DM tells you when to level up, usually at a big moment in the story. Ask your DM which way they play.",
+        }),
+    ],
+  });
+}
 function Lj(n) {
   const { c: o, d: u, update: c, guided: d } = n,
     h = ia(),
@@ -30930,6 +31075,7 @@ function Lj(n) {
                     }),
                   ],
                 })),
+          l.jsx(CfLevelling, { c: o, update: c, guided: d }),
         ],
       }),
       d &&
@@ -36425,6 +36571,8 @@ function ww({ c: n, update: o, onClose: u }) {
       (d(n),
         o((_) => ({
           ...ym(_, b, C ? h : null),
+          // From here XP is what the hero has, not the minimum for their level.
+          ...(cfXpOn(_) ? { xp: cfXpOf(_) } : {}),
           play: { ..._.play, hp: _.play.hp === null ? null : _.play.hp + ee },
         })));
     },
@@ -36549,6 +36697,11 @@ function ww({ c: n, update: o, onClose: u }) {
               }),
             ],
           }),
+        cfXpReady(n) &&
+          l.jsx("p", {
+            className: "small",
+            children: `You have enough XP for level ${cfXpLevel(cfXpOf(n))} too. Finish this level, then level up again.`,
+          }),
         l.jsxs("div", {
           className: "actions",
           children: [
@@ -36593,8 +36746,11 @@ function ww({ c: n, update: o, onClose: u }) {
     children: [
       l.jsx("p", {
         className: "muted small",
-        children:
-          "Only level up when your DM says so (usually after earning enough XP or finishing a story milestone).",
+        children: !cfXpOn(y)
+          ? "Only level up when your DM says so (usually after finishing a story milestone)."
+          : cfXpReady(y)
+            ? `You have ${cfXpFmt(cfXpOf(y))} XP: enough for level ${cfXpLevel(cfXpOf(y))}.`
+            : `You're ${cfXpFmt(cfXpAt[N] - cfXpOf(y))} XP short of level ${x}. Level up early only if your DM says so.`,
       }),
       l.jsx("h3", { children: "Which class gains the level?" }),
       l.jsxs("div", {
@@ -40339,6 +40495,95 @@ function CfSettings({ go, rules, mode, setMode }) {
 }
 const cfAct = (a) =>
   window.dispatchEvent(new CustomEvent("cf-act", { detail: a }));
+const cfLvlText = (c) => (cfXpReady(c) ? `⬆ Ready for level ${c.level + 1}` : "⬆ Level up");
+// Play sheet: XP so far, what the next level needs, + XP, and the history.
+function CfXp({ c, update }) {
+  const [open, setOpen] = Z.useState(!1),
+    [amt, setAmt] = Z.useState(""),
+    [note, setNote] = Z.useState(""),
+    [err, setErr] = Z.useState(null);
+  if (!cfXpOn(c)) return null;
+  const xp = cfXpOf(c),
+    top = c.level >= Ls,
+    from = cfXpAt[c.level - 1],
+    next = cfXpAt[c.level],
+    pct = top ? 100 : Math.min(100, Math.max(0, ((xp - from) / (next - from)) * 100)),
+    log = c.xpLog || [],
+    signed = (n) => (n < 0 ? "−" : "+") + cfXpFmt(Math.abs(n));
+  const add = (e) => {
+    e.preventDefault();
+    const n = cfXpParse(amt);
+    if (n === null) return setErr("Type a number, like 450 (or -50 to correct a mistake).");
+    (update((h) => cfXpAdd(h, n, note)), setErr(null), setAmt(""), setNote(""));
+  };
+  return l.jsxs("section", {
+    className: `cf-xp no-print ${cfXpReady(c) ? "ready" : ""}`,
+    "aria-label": "Experience points",
+    children: [
+      l.jsxs("div", {
+        className: "cf-xp-row",
+        children: [
+          l.jsxs("span", {
+            className: "cf-xp-n",
+            children: ["XP ", l.jsx("b", { children: cfXpFmt(xp) }), !top && ` / ${cfXpFmt(next)}`],
+          }),
+          l.jsx("span", { className: "cf-xp-bar", "aria-hidden": !0, children: l.jsx("i", { style: { width: pct + "%" } }) }),
+          l.jsx("span", {
+            className: "cf-xp-to",
+            role: "status",
+            children: top ? "Highest level" : xp >= next ? `Ready for level ${c.level + 1}` : `${cfXpFmt(next - xp)} to level ${c.level + 1}`,
+          }),
+          l.jsx("button", {
+            type: "button",
+            className: "btn small",
+            "aria-expanded": open,
+            onClick: () => (setOpen(!open), setErr(null)),
+            children: open ? "Close" : "+ XP",
+          }),
+        ],
+      }),
+      open &&
+        l.jsxs("form", {
+          className: "cf-xp-form",
+          onSubmit: add,
+          children: [
+            // Not inputMode numeric: phone number pads have no minus.
+            l.jsx("input", { "aria-label": "XP to add", placeholder: "450", autoComplete: "off", autoFocus: !0, value: amt, onChange: (e) => setAmt(e.target.value) }),
+            l.jsx("input", { "aria-label": "What for (optional)", placeholder: "What for? (optional)", maxLength: 80, value: note, onChange: (e) => setNote(e.target.value) }),
+            l.jsx("button", { type: "submit", className: "btn small primary", children: "Add" }),
+            err && l.jsx("p", { className: "warn-text small", role: "alert", children: err }),
+          ],
+        }),
+      open &&
+        log.length > 0 &&
+        l.jsx("ul", {
+          className: "cf-xp-log small",
+          "aria-label": "XP history, newest first",
+          children: log.map((e, i) =>
+            l.jsxs(
+              "li",
+              {
+                children: [
+                  l.jsx("b", { children: signed(e.n) }),
+                  e.note && l.jsx("span", { children: e.note }),
+                  l.jsx("span", { className: "muted", children: new Date(e.at).toLocaleDateString(void 0, { day: "numeric", month: "short" }) }),
+                  i === 0 &&
+                    l.jsx("button", {
+                      type: "button",
+                      className: "link",
+                      "aria-label": `Undo ${signed(e.n)} XP`,
+                      onClick: () => update(cfXpUndo),
+                      children: "Undo",
+                    }),
+                ],
+              },
+              `${e.at}-${log.length - i}`,
+            ),
+          ),
+        }),
+    ],
+  });
+}
 function CfSheetBar({ c }) {
   const lv = !!c.classId && c.level < 20,
     ins = !!c.play?.inspiration;
@@ -40351,9 +40596,9 @@ function CfSheetBar({ c }) {
           lv &&
             l.jsx("button", {
               type: "button",
-              className: "btn small cf-lvl",
+              className: `btn small cf-lvl ${cfXpReady(c) ? "ready" : ""}`,
               onClick: () => cfAct("level"),
-              children: "⬆ Level up",
+              children: cfLvlText(c),
             }),
           l.jsx(CfDrop, {
             label: "☾ Rest ▾",
@@ -40390,7 +40635,7 @@ function CfSheetBar({ c }) {
                 className: "cf-sb-phone",
                 children: [
                   cfItems(close, [
-                    lv && ["⬆ Level up", () => cfAct("level")],
+                    lv && [cfLvlText(c), () => cfAct("level")],
                     ["☾ Short rest", () => cfAct("short")],
                     ["☀ Long rest", () => cfAct("long")],
                     [
@@ -43247,7 +43492,9 @@ function CfAllyCards({ c, m, casters, setPlay }) {
     [err, setErr] = Z.useState(null);
   Z.useEffect(() => (cfCloud.watchParty(c.id), () => cfCloud.watchParty(null)), [c.id, v.profile?.id]);
   const allies = cfAllies(c.id);
-  if (!cfCloud.canParty(c.id) || !allies.length) return null;
+  // No party: the command bar is still there for /xp.
+  if (!cfCloud.canParty(c.id) || !allies.length)
+    return cfXpOn(c) ? l.jsx("div", { className: "no-print", children: l.jsx(CfCmdBar, { c, m, casters, setPlay }) }) : null;
   const list = allies.slice().sort((a, b) => cfAllyHp(b).miss - cfAllyHp(a).miss || a.name.localeCompare(b.name)),
     sel = allies.find((x) => x.hero === target) || null,
     rows = (() => {
@@ -43521,6 +43768,10 @@ function CfCmdBtn() {
 function cfCommands(c, casters) {
   const spells = casters.flatMap((x) => x.castable);
   const has = (id) => spells.some((s) => s.id === id);
+  const xp = cfXpOn(c) && { cmd: "xp", args: "AMOUNT [what for]", ex: "/xp 450 goblin ambush", text: "Add XP to this hero (-50 takes some off)" },
+    help = { cmd: "help", args: "", ex: "/help", text: "List these commands" };
+  // Without a party, only what works on your own hero.
+  if (!cfAllies(c.id).length) return [xp, help].filter(Boolean);
   return [
     has("healing-word") && { cmd: "hw", args: "NAME [slot level]", ex: "/hw bors", text: "Cast Healing Word at an ally" },
     has("cure-wounds") && { cmd: "cw", args: "NAME [slot level]", ex: "/cw bors 2", text: "Cast Cure Wounds at an ally" },
@@ -43528,7 +43779,8 @@ function cfCommands(c, casters) {
     { cmd: "temp", args: "NAME AMOUNT", ex: "/temp bors 5", text: "Send temporary HP" },
     { cmd: "give", args: "NAME ITEM [how many]  or  NAME 5 gp", ex: "/give bors rope 1, /give bors 5 gp", text: "Give an item from your gear, or coins (pp, gp, ep, sp, cp)" },
     { cmd: "buff", args: "NAME SPELL [NAME2 NAME3]", ex: "/buff bors bless mira me", text: "Cast a buff on up to 3 heroes (me for yourself)" },
-    { cmd: "help", args: "", ex: "/help", text: "List these commands" },
+    xp,
+    help,
   ].filter(Boolean);
 }
 function CfCmdBar({ c, m, casters, setPlay }) {
@@ -43567,7 +43819,7 @@ function CfCmdBar({ c, m, casters, setPlay }) {
   // What Tab / a tap would complete to, for the word being typed.
   const sugg = (() => {
     if (parts.length === 1) return cmds.filter((x) => x.cmd.startsWith(word)).map((x) => ({ label: `/${x.cmd} ${x.args}`, hint: x.text, put: `/${x.cmd} ` }));
-    if (!cmd || cmd.cmd === "help") return [];
+    if (!cmd || cmd.cmd === "help" || cmd.cmd === "xp") return [];
     const base = "/" + cmd.cmd + " ";
     if (parts.length === 2) {
       const q = parts[1].toLowerCase();
@@ -43611,6 +43863,13 @@ function CfCmdBar({ c, m, casters, setPlay }) {
   const run = () => {
     if (!cmd) return setOut(cmds.length ? `No command “/${word}”. Try /help.` : "");
     if (cmd.cmd === "help") return setOut(cmds.map((x) => `/${x.cmd} ${x.args} — ${x.text}, e.g. ${x.ex}`).join("\n"));
+    if (cmd.cmd === "xp") {
+      const n = cfXpParse(parts[1] || "");
+      if (n === null) return setOut("How much? For example /xp 450 (or /xp -50 to correct a mistake).");
+      const h = { ...c, ...cfXpAdd(c, n) };
+      cfAct({ xp: n, note: parts.slice(2).join(" ") });
+      return setOut(`Now ${cfXpFmt(cfXpOf(h))} XP.${cfXpReady(h) ? ` Ready for level ${c.level + 1}.` : ""}`);
+    }
     if (cmd.cmd === "buff") {
       const ws = parts.slice(1).filter(Boolean);
       if (ws.length < 2) return setOut("Who, and which spell? For example /buff bors bless");
@@ -44191,9 +44450,9 @@ function CfPlayActs({ c, onEdit, onPrint, onExport, more }) {
     lv &&
       l.jsx("button", {
         type: "button",
-        className: "btn small cf-lvl",
+        className: `btn small cf-lvl ${cfXpReady(c) ? "ready" : ""}`,
         onClick: () => cfAct("level"),
-        children: "⬆ Level up",
+        children: cfLvlText(c),
       }),
     more &&
       l.jsx(CfDrop, {
@@ -45141,7 +45400,9 @@ function Ow({
         ? p(a)
         : a === "level"
           ? N(!0)
-          : a === "export"
+          : a && a.xp
+            ? o((T) => cfXpAdd(T, a.xp, a.note))
+            : a === "export"
             ? c()
             : a === "insp" && j((T) => ({ ...T, inspiration: !T.inspiration }));
     };
@@ -45331,6 +45592,7 @@ function Ow({
           l.jsx(CfPlates, { m }),
         ],
       }),
+      l.jsx(CfXp, { c: n, update: o }),
       l.jsx(CfVitals, { d: m, play: n.play, setPlay: j }),
       l.jsx(CfViewTabs, {
         v,
