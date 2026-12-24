@@ -70,9 +70,12 @@ The tests (in `tests/`) cover the things that have broken before:
   clashing edits, history and restore, deleting and restoring heroes and
   profiles, and what the public key can't do
 - XP and milestone levelling (`tests/xp.spec.mjs`)
-- parties (`tests/party.spec.mjs`): starting a party, its creator adding
+- parties (`tests/party.spec.mjs`): starting a party, its creator inviting
   and removing heroes, another device seeing the same members and log,
   leaving, who may do what, caps, and who sees which log lines
+- party invites (`tests/invites.spec.mjs`): search, inviting, accepting,
+  declining and switching, Invites off, alerts, limits, and the app with a
+  database that isn't updated yet
 - party sends (`tests/party2.spec.mjs`): healing, temporary HP and items
   between party members, applied once with two of the target's devices open,
   Undo (and Undo racing the target's sync), Accept, Decline and the 24-hour
@@ -126,12 +129,14 @@ after that it's gone for good. Old copies are thinned out nightly: all of the
 last 30 days are kept, then one a day, then one a week after 6 months.
 
 **Parties.** On the Play sheet's Story view (Features on a phone), a hero
-with a profile can start a party (just a name). Whoever started it then adds
-heroes to it, anyone's, picked from the list of heroes, and can take them out
-again (to undo a wrong add). Players don't join by themselves, but each can
-take their own hero out. A hero is in one party at a time, up to 8 to a party.
-The panel lists the members and a shared party log (started, added, removed,
-left), refreshed every 30 seconds while the sheet is open. When the last hero
+with a profile can start a party (just a name). Whoever started it then finds
+heroes by name (the hero's or the player's) and invites them. The player gets a
+message on the Play sheet and accepts or declines within 12 hours. The creator
+can take an invite back or take a hero out again, and each player can take
+their own hero out. **Invites off** on the Profiles page refuses new invites.
+A hero is in one party at a time (accepting asks before leaving another), up to
+8 to a party. The panel lists the members and a shared party log (started,
+joined, removed, left), refreshed every 30 seconds while the sheet is open. When the last hero
 is out, the party closes. If whoever started it leaves, the hero who has been
 in it longest runs it instead; a deleted hero leaves its party. Log lines are
 kept 30 days.
@@ -183,10 +188,12 @@ on a long rest, or on a short rest if it lasts an hour or less.
 **What protects the data.** The anon key is public: it's in the page. The
 database only lets it call the `cf_*` functions, never read the tables or run
 maintenance. Never put the service_role / secret key in the site. Caps across
-the project: 100 profiles (deleted ones count until they're gone for good), 30
-heroes a profile, 64 KB a hero, 100 portraits, 200 history copies a day (60 for
-any one profile), 600 saves a minute, 20 parties (closed ones count for 30
-days), 8 heroes a party, and 500 party log lines (sends included) a day (100 for any one party). Normal use stays far inside the free tier's 500 MB (a hero
+the project: 1,000 profiles (deleted ones count until they're gone for good), 30
+heroes a profile, 64 KB a hero, 300 portraits, 500 history copies a day (40 for
+any one profile), 1,500 saves and other changes a minute (60 for any one
+profile), 200 parties (closed ones count for 30 days; 3 for any one profile), 8
+heroes a party, 5 waiting invites a hero, 30 searches a minute for any one
+profile, and 10,000 party log lines (sends included) a day (600 for any one party). Normal use stays far inside the free tier's 500 MB (a hero
 is a few KB), but nothing without passwords can stop someone determined from
 filling the caps; if that happens, delete the junk in the Table Editor. Free Supabase projects pause after about a week unused; un-pause yours
 in the dashboard (heroes keep working on each device meanwhile).

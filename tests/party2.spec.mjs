@@ -4,7 +4,7 @@
 import { test, expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { CHARS, storage, view } from "./helpers.mjs";
-import { PGRST, DB, device, rpc, sql, offline, uniq, cleanup, useProfile, profileId, heroesOf, rtSent } from "./cloud/helpers.mjs";
+import { PGRST, DB, device, rpc, sql, offline, uniq, cleanup, useProfile, profileId, heroesOf, rtSent, join } from "./cloud/helpers.mjs";
 
 test.skip(!PGRST || !DB, "needs the local Supabase stand-in (CF_PGRST, CF_DB_URL, CF_JWT_SECRET)");
 test.describe.configure({ timeout: 120_000 });
@@ -47,7 +47,7 @@ async function party(a, ...others) {
   const name = `T-P2-${Math.random().toString(36).slice(2, 7)}`;
   parties.push(name);
   const p = (await rpc("cf_party_create", { p_profile: profileId(a.prof), p_hero: a.id, p_name: name })).body;
-  for (const o of others) await rpc("cf_party_add", { p_profile: profileId(a.prof), p_party: p.id, p_hero: o.id });
+  for (const o of others) await join(profileId(a.prof), p.id, profileId(o.prof), o.id);
   // Each device learns its hero's party (and joins its Realtime channel) at its
   // next sync, within 30 seconds; don't wait for that here.
   for (const x of [a, ...others]) await wake(x.page);
@@ -424,7 +424,7 @@ test("phase 1 gaps: when the creator leaves the oldest member runs the party; a 
   await poll(() => sql(`select h.data->>'name' from cf_parties p join cf_heroes h on h.id = p.created_by_hero where p.id = '${p.id}'`)).toBe("Bors");
   await b.page.reload();
   await view(b.page, "Story");
-  await expect(b.page.locator("#cf-party-pick")).toBeVisible();
+  await expect(b.page.getByLabel("Invite a hero")).toBeVisible();
   await expect(b.page.getByRole("list", { name: "Party log" })).toContainText("Bors now runs the party.");
   // Cato's player deletes Cato: he leaves the party.
   await c.page.goto("./");

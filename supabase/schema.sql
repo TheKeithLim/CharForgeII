@@ -16,8 +16,9 @@
 --   database, removes anything for good.
 -- * Caps (see cf_limits) stop anyone from filling the free tier.
 -- * Parties: a character can be in one party. The profile that starts a party
---   adds heroes to it (anyone's) and can take them out; a hero's own profile
---   can take it out of its party. Party members send each other healing,
+--   finds heroes by name and invites them (cf_party_search, cf_party_invite),
+--   and can take them out; a hero's own profile accepts or declines, and can
+--   take it out of its party. Party members send each other healing,
 --   temporary HP and items (cf_send). Only the receiving hero's own devices
 --   change that hero: they claim each one here first, so it applies once. The party log is a shared, read-only record that only the party
 --   functions write to; lines older than 30 days are removed by cf_prune().
@@ -80,9 +81,22 @@ create table if not exists public.cf_portraits (
   created_at timestamptz not null default now()
 );
 
+-- Calls counted per minute, by key (a profile's writes or searches, the site's
+-- writes). An older version had one row a minute for everyone; it held nothing
+-- worth keeping.
+do $$
+begin
+  if to_regclass('public.cf_rate') is not null and not exists (
+    select 1 from information_schema.columns
+     where table_schema = 'public' and table_name = 'cf_rate' and column_name = 'key') then
+    drop table public.cf_rate;
+  end if;
+end $$;
 create table if not exists public.cf_rate (
-  minute timestamptz primary key,
-  n integer not null default 0
+  key text not null,
+  minute timestamptz not null,
+  n integer not null default 0,
+  primary key (key, minute)
 );
 
 -- Parties. A character is in at most one (hero_id is the key of cf_party_members).
@@ -152,6 +166,25 @@ create index if not exists cf_events_unsaved on public.cf_events (to_hero, id)
   where status = 'applied' and saved_at is null and kind in ('heal', 'temp_hp');
 create index if not exists cf_events_open on public.cf_events (status, created_at) where status = 'pending';
 
+-- Refuse party invites; and the name of the Realtime channel this profile's
+-- devices listen on. Only cf_inbox gives the name out, to the profile itself.
+alter table public.cf_profiles add column if not exists invites_off boolean not null default false;
+alter table public.cf_profiles add column if not exists topic uuid not null default gen_random_uuid();
+
+-- Invites to a party: pending until the hero's player answers, the creator
+-- takes it back, the hero or party goes, or 12 hours pass.
+create table if not exists public.cf_invites (
+  id bigserial primary key,
+  party_id uuid not null references public.cf_parties (id) on delete cascade,
+  hero_id text not null references public.cf_heroes (id) on delete cascade,
+  status text not null default 'pending'
+    check (status in ('pending', 'accepted', 'declined', 'cancelled', 'expired')),
+  created_at timestamptz not null default now(),
+  resolved_at timestamptz
+);
+create unique index if not exists cf_invites_open on public.cf_invites (hero_id, party_id) where status = 'pending';
+create index if not exists cf_invites_party on public.cf_invites (party_id) where status = 'pending';
+
 -- Close the tables to the website's key. Only the functions below can reach them.
 alter table public.cf_profiles enable row level security;
 alter table public.cf_heroes enable row level security;
@@ -161,36 +194,69 @@ alter table public.cf_rate enable row level security;
 alter table public.cf_parties enable row level security;
 alter table public.cf_party_members enable row level security;
 alter table public.cf_events enable row level security;
+alter table public.cf_invites enable row level security;
 revoke all on public.cf_profiles, public.cf_heroes, public.cf_versions, public.cf_portraits,
-  public.cf_rate, public.cf_parties, public.cf_party_members, public.cf_events
+  public.cf_rate, public.cf_parties, public.cf_party_members, public.cf_events, public.cf_invites
   from anon, authenticated, public;
-revoke all on sequence public.cf_versions_id_seq, public.cf_events_id_seq from anon, authenticated, public;
+revoke all on sequence public.cf_versions_id_seq, public.cf_events_id_seq, public.cf_invites_id_seq from anon, authenticated, public;
 
 -- Internal helpers ---------------------------------------------------------
 
 create or replace function public.cf_limits() returns json
 language sql immutable as $$
-  select json_build_object('profiles', 100, 'heroes_per_profile', 30, 'portraits', 100,
-                           'versions_per_day', 200, 'versions_per_profile_day', 60,
-                           'saves_per_minute', 600,
-                           'parties', 20, 'party_members', 8,
-                           'events_per_day', 500, 'events_per_party_day', 100);
+  select json_build_object('profiles', 1000, 'heroes_per_profile', 30, 'portraits', 300,
+                           'versions_per_day', 500, 'versions_per_profile_day', 40,
+                           'writes_per_minute', 1500, 'writes_per_profile_minute', 60,
+                           'searches_per_profile_minute', 30,
+                           'parties', 200, 'parties_per_profile', 3, 'party_members', 8,
+                           'events_per_day', 10000, 'events_per_party_day', 600,
+                           'invites_per_hero', 5);
 $$;
 
--- Count a write against the site-wide limit per minute.
-create or replace function public.cf_tick() returns void
+-- Count a call against this minute's limits: the profile's (when there is one)
+-- and, for writes, the site's. The site's count is spread over 16 rows, so saves
+-- by different people don't wait for each other.
+drop function if exists public.cf_tick();
+create or replace function public.cf_tick(p_profile uuid default null, p_kind text default 'write') returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare c integer;
+declare c integer; m timestamptz := date_trunc('minute', now()); lim json := public.cf_limits();
 begin
-  insert into public.cf_rate as r (minute, n) values (date_trunc('minute', now()), 1)
-  on conflict (minute) do update set n = r.n + 1
-  returning n into c;
-  if c > (public.cf_limits()->>'saves_per_minute')::int then
-    raise exception 'cf:rate' using errcode = 'P0001';
+  if p_profile is not null then
+    insert into public.cf_rate as r (key, minute, n) values (p_kind || ':' || p_profile, m, 1)
+    on conflict (key, minute) do update set n = r.n + 1
+    returning n into c;
+    if c > (lim->>case p_kind when 'search' then 'searches_per_profile_minute' else 'writes_per_profile_minute' end)::int then
+      raise exception 'cf:rate' using errcode = 'P0001';
+    end if;
+  end if;
+  if p_kind = 'write' then
+    insert into public.cf_rate as r (key, minute, n) values ('site:' || floor(random() * 16)::int, m, 1)
+    on conflict (key, minute) do update set n = r.n + 1;
+    select sum(n) into c from public.cf_rate where minute = m and key in (select 'site:' || i from generate_series(0, 15) i);
+    if c > (lim->>'writes_per_minute')::int then
+      raise exception 'cf:rate' using errcode = 'P0001';
+    end if;
   end if;
 end $$;
 
--- The profile, if it exists and isn't deleted.
+-- Tell the devices listening on a Realtime channel to sync now. It carries no
+-- data. If Realtime isn't there or fails, they still sync every 30 seconds.
+create or replace function public.cf_nudge(p_topic text) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if to_regprocedure('realtime.send(jsonb,text,text,boolean)') is null then return; end if;
+  execute 'select realtime.send($1, $2, $3, $4)' using '{}'::jsonb, 'nudge', p_topic, false;
+exception when others then
+  null;
+end $$;
+create or replace function public.cf_nudge_profile(p_profile uuid) returns void
+language sql security definer set search_path = public, pg_temp as $$
+  select public.cf_nudge('cf-user-' || topic) from public.cf_profiles where id = p_profile;
+$$;
+
+-- The profile, if it exists and isn't deleted. Every function that acts for a
+-- player checks the profile here (directly or through cf_own_hero or
+-- cf_my_party), so there's one place to change how that's done.
 create or replace function public.cf_live(p_profile uuid) returns uuid
 language plpgsql stable security definer set search_path = public, pg_temp as $$
 begin
@@ -262,7 +328,7 @@ end $$;
 create or replace function public.cf_delete_profile(p_profile uuid) returns boolean
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
-  perform public.cf_tick();
+  perform public.cf_tick(p_profile);
   update public.cf_profiles set deleted_at = now() where id = public.cf_live(p_profile);
   return true;
 end $$;
@@ -271,7 +337,7 @@ create or replace function public.cf_restore_profile(p_profile uuid) returns jso
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare p public.cf_profiles;
 begin
-  perform public.cf_tick();
+  perform public.cf_tick(p_profile);
   select * into p from public.cf_profiles where id = p_profile and deleted_at is not null;
   if not found then raise exception 'cf:no-profile' using errcode = 'P0001'; end if;
   if exists (select 1 from public.cf_profiles where deleted_at is null and lower(btrim(name)) = lower(btrim(p.name))) then
@@ -323,7 +389,7 @@ language plpgsql security definer set search_path = public, pg_temp as $$
 declare cur public.cf_heroes; r integer;
 begin
   perform public.cf_live(p_profile);
-  perform public.cf_tick();
+  perform public.cf_tick(p_profile);
   select * into cur from public.cf_heroes where id = p_id for update;
   if not found then
     if p_data is null then raise exception 'cf:no-data' using errcode = 'P0001'; end if;
@@ -490,7 +556,14 @@ language sql stable security definer set search_path = public, pg_temp as $$
         from public.cf_party_members m
         join public.cf_heroes h on h.id = m.hero_id and not h.deleted
         join public.cf_profiles pr on pr.id = m.profile_id and pr.deleted_at is null
-       where m.party_id = p.id), '[]'::json))
+       where m.party_id = p.id), '[]'::json),
+    'invites', coalesce((
+      select json_agg(json_build_object('hero', i.hero_id,
+               'name', coalesce(nullif(btrim(h.data->>'name'), ''), 'An unnamed hero'), 'profile', pr.name) order by i.id)
+        from public.cf_invites i
+        join public.cf_heroes h on h.id = i.hero_id
+        join public.cf_profiles pr on pr.id = h.profile_id
+       where i.party_id = p.id and i.status = 'pending' and i.created_at > now() - interval '12 hours'), '[]'::json))
   from public.cf_parties p where p.id = p_party and p.deleted_at is null;
 $$;
 
@@ -500,12 +573,19 @@ language plpgsql security definer set search_path = public, pg_temp as $$
 declare pid uuid;
 begin
   perform public.cf_own_hero(p_profile, p_hero);
-  perform public.cf_tick();
+  perform public.cf_tick(p_profile);
   if char_length(btrim(coalesce(p_name, ''))) not between 1 and 40 then
     raise exception 'cf:bad-name' using errcode = 'P0001';
   end if;
+  perform 1 from public.cf_heroes where id = p_hero for update;   -- not while it's joining another
   if exists (select 1 from public.cf_party_members where hero_id = p_hero) then
     raise exception 'cf:in-party' using errcode = 'P0001';
+  end if;
+  -- Open ones, and ones made in the last day even if they've closed.
+  if (select count(*) from public.cf_parties where created_by_profile = p_profile
+         and (deleted_at is null or created_at > now() - interval '1 day'))
+     >= (public.cf_limits()->>'parties_per_profile')::int then
+    raise exception 'cf:parties-full' using errcode = 'P0001';
   end if;
   -- Parties left empty count until cf_prune() removes them, so making and
   -- leaving parties over and over can't get past the cap.
@@ -532,8 +612,8 @@ begin
   return p;
 end $$;
 
--- Every hero, for the party's creator to add from: whose it is, and the party
--- it's in, if any.
+-- Every hero, whose it is and the party it's in, if any. Only versions of the
+-- app from before invites use it.
 create or replace function public.cf_party_heroes() returns json
 language sql stable security definer set search_path = public, pg_temp as $$
   select coalesce(json_agg(json_build_object(
@@ -548,29 +628,158 @@ language sql stable security definer set search_path = public, pg_temp as $$
    where not h.deleted;
 $$;
 
--- The party's creator adds a hero (anyone's). Adding one already in this party
--- does nothing; one in another party is refused.
+-- Versions of the app from before invites call this to add a hero. They show the
+-- message to the player.
 create or replace function public.cf_party_add(p_profile uuid, p_party uuid, p_hero text) returns json
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare p public.cf_parties; owner uuid; cur uuid;
 begin
-  p := public.cf_my_party(p_profile, p_party);   -- locked: adds go one at a time
-  perform public.cf_tick();
-  select h.profile_id into owner from public.cf_heroes h
+  raise exception 'heroes now join by invite. Reload the page to get the new version, then invite this hero.' using errcode = 'P0001';
+end $$;
+
+-- Finding heroes and parties by name ----------------------------------------
+-- p_kind 'hero': heroes whose own or player's name contains the text (id, name,
+-- class, level, player). 'party': open parties by name (id, name, size). Needs
+-- 3 letters or digits after trimming, else nothing; at most 20, names starting
+-- with the text first. The text is matched as typed: % and _ mean nothing here.
+-- Callers check who is asking and count the search (cf_tick) themselves.
+create or replace function public.cf_search(p_query text, p_kind text) returns json
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare q text := lower(btrim(left(coalesce(p_query, ''), 80)));
+begin
+  if char_length(regexp_replace(q, '[[:space:][:punct:]]', '', 'g')) < 3 then return '[]'::json; end if;
+  if p_kind = 'party' then
+    return coalesce((select json_agg(json_build_object('id', x.id, 'name', x.name, 'size', x.size)) from (
+      select p.id, p.name, (select count(*) from public.cf_party_members m where m.party_id = p.id) as size
+        from public.cf_parties p
+       where p.deleted_at is null and strpos(lower(p.name), q) > 0
+       order by strpos(lower(p.name), q) > 1, lower(p.name), p.id limit 20) x), '[]'::json);
+  end if;
+  return coalesce((select json_agg(json_build_object('id', x.id, 'name', x.name, 'class', x.class, 'level', x.level, 'player', x.player)) from (
+    select h.id, h.name, h.data->>'classId' as class, h.data->'level' as level, h.player
+      from (select h.id, h.data, pr.name as player, coalesce(nullif(btrim(h.data->>'name'), ''), 'An unnamed hero') as name
+              from public.cf_heroes h
+              join public.cf_profiles pr on pr.id = h.profile_id and pr.deleted_at is null
+             where not h.deleted) h
+     where strpos(lower(h.name), q) > 0 or strpos(lower(h.player), q) > 0
+     order by strpos(lower(h.name), q) <> 1, lower(h.name), lower(h.player), h.id limit 20) x), '[]'::json);
+end $$;
+
+-- For players: heroes to invite.
+create or replace function public.cf_party_search(p_profile uuid, p_query text) returns json
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  perform public.cf_live(p_profile);
+  perform public.cf_tick(p_profile, 'search');
+  return public.cf_search(p_query, 'hero');
+end $$;
+
+-- Invites to a party --------------------------------------------------------
+
+-- The party's creator invites a hero. Inviting one that's already in this party,
+-- or already invited to it, changes nothing.
+create or replace function public.cf_party_invite(p_profile uuid, p_party uuid, p_hero text) returns json
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare p public.cf_parties; owner uuid; off boolean;
+begin
+  p := public.cf_my_party(p_profile, p_party);
+  perform public.cf_tick(p_profile);
+  perform public.cf_expire();
+  select h.profile_id, pr.invites_off into owner, off from public.cf_heroes h
     join public.cf_profiles pr on pr.id = h.profile_id and pr.deleted_at is null
    where h.id = p_hero and not h.deleted;
   if not found then raise exception 'cf:no-hero' using errcode = 'P0001'; end if;
-  select party_id into cur from public.cf_party_members where hero_id = p_hero;
-  if cur = p.id then return public.cf_party_json(p.id); end if;
-  if cur is not null then raise exception 'cf:other-party' using errcode = 'P0001'; end if;
+  if exists (select 1 from public.cf_party_members where hero_id = p_hero and party_id = p.id) then
+    return public.cf_party_json(p.id);
+  end if;
+  -- One invite to a hero at a time, so two parties can't both take its last place.
+  perform pg_advisory_xact_lock(hashtextextended('cf-invite:' || p_hero, 0));
+  if exists (select 1 from public.cf_invites where hero_id = p_hero and party_id = p.id and status = 'pending') then
+    return public.cf_party_json(p.id);
+  end if;
+  if off then raise exception 'cf:invites-off' using errcode = 'P0001'; end if;
   if (select count(*) from public.cf_party_members where party_id = p.id)
      >= (public.cf_limits()->>'party_members')::int then
     raise exception 'cf:party-full' using errcode = 'P0001';
   end if;
-  insert into public.cf_party_members (hero_id, party_id, profile_id) values (p_hero, p.id, owner);
-  perform public.cf_event(p.id, p.created_by_hero, p_hero, 'added',
-          json_build_object('by', (select name from public.cf_profiles where id = p_profile))::jsonb, 'applied', false);
+  if (select count(*) from public.cf_invites where hero_id = p_hero and status = 'pending')
+     >= (public.cf_limits()->>'invites_per_hero')::int then
+    raise exception 'cf:invites-full' using errcode = 'P0001';
+  end if;
+  insert into public.cf_invites (party_id, hero_id) values (p.id, p_hero);
+  perform public.cf_nudge_profile(owner);
   return public.cf_party_json(p.id);
+end $$;
+
+-- The creator takes an invite back.
+create or replace function public.cf_party_uninvite(p_profile uuid, p_party uuid, p_hero text) returns json
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare p public.cf_parties;
+begin
+  p := public.cf_my_party(p_profile, p_party);
+  perform public.cf_tick(p_profile);
+  update public.cf_invites set status = 'cancelled', resolved_at = now()
+   where party_id = p.id and hero_id = p_hero and status = 'pending';
+  if found then
+    perform public.cf_nudge_profile((select profile_id from public.cf_heroes where id = p_hero));
+  end if;
+  return public.cf_party_json(p.id);
+end $$;
+
+-- The hero's player answers. If the hero is in another party, accepting returns
+-- {"ok": false, "switch": that party's name} and changes nothing, unless p_switch
+-- says to leave it. Locks: the hero, then the parties in order of id.
+create or replace function public.cf_party_answer(p_profile uuid, p_invite bigint, p_accept boolean,
+                                                  p_switch boolean default false) returns json
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare i public.cf_invites; p public.cf_parties; cur uuid;
+begin
+  perform public.cf_live(p_profile);
+  perform public.cf_tick(p_profile);
+  select x.* into i from public.cf_invites x
+    join public.cf_heroes h on h.id = x.hero_id and h.profile_id = p_profile and not h.deleted
+   where x.id = p_invite;
+  if not found then raise exception 'cf:no-invite' using errcode = 'P0001'; end if;
+  perform 1 from public.cf_heroes where id = i.hero_id for update;
+  select party_id into cur from public.cf_party_members where hero_id = i.hero_id;
+  perform 1 from public.cf_parties where id in (i.party_id, cur) order by id for update;
+  select * into p from public.cf_parties where id = i.party_id;
+  -- Looked at again now that nothing else can change it.
+  perform 1 from public.cf_invites where id = i.id and status = 'pending' and created_at > now() - interval '12 hours' for update;
+  if not found then raise exception 'cf:no-invite' using errcode = 'P0001'; end if;
+  if not coalesce(p_accept, false) then
+    update public.cf_invites set status = 'declined', resolved_at = now() where id = i.id;
+    perform public.cf_nudge_profile(p.created_by_profile);
+    return json_build_object('ok', true);
+  end if;
+  if p.deleted_at is not null then raise exception 'cf:no-party' using errcode = 'P0001'; end if;
+  if cur is distinct from p.id then
+    if (select count(*) from public.cf_party_members where party_id = p.id)
+       >= (public.cf_limits()->>'party_members')::int then
+      raise exception 'cf:party-full' using errcode = 'P0001';
+    end if;
+    if cur is not null then
+      if not coalesce(p_switch, false) then
+        return json_build_object('ok', false, 'switch', (select name from public.cf_parties where id = cur));
+      end if;
+      perform public.cf_party_drop(i.hero_id, 'left', i.hero_id, '{}'::jsonb);
+      perform public.cf_nudge('cf-party-' || cur);
+    end if;
+    insert into public.cf_party_members (hero_id, party_id, profile_id) values (i.hero_id, p.id, p_profile);
+    perform public.cf_event(p.id, i.hero_id, null, 'joined', '{}'::jsonb, 'applied', false);
+  end if;
+  update public.cf_invites set status = 'accepted', resolved_at = now() where id = i.id;
+  perform public.cf_nudge_profile(p.created_by_profile);
+  perform public.cf_nudge('cf-party-' || p.id);
+  return json_build_object('ok', true, 'party', p.id);
+end $$;
+
+-- Refuse new invites to any of this profile's heroes, or allow them again.
+create or replace function public.cf_set_invites(p_profile uuid, p_off boolean) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  perform public.cf_tick(public.cf_live(p_profile));
+  update public.cf_profiles set invites_off = coalesce(p_off, false) where id = p_profile;
+  return coalesce(p_off, false);
 end $$;
 
 -- Take a hero out of its party, with a log line. If it started the party, the
@@ -596,6 +805,9 @@ begin
   update public.cf_parties set deleted_at = now()
    where id = pid and deleted_at is null
      and not exists (select 1 from public.cf_party_members where party_id = pid);
+  if found then
+    update public.cf_invites set status = 'cancelled', resolved_at = now() where party_id = pid and status = 'pending';
+  end if;
   return pid;
 end $$;
 
@@ -605,7 +817,7 @@ language plpgsql security definer set search_path = public, pg_temp as $$
 declare p public.cf_parties;
 begin
   p := public.cf_my_party(p_profile, p_party);
-  perform public.cf_tick();
+  perform public.cf_tick(p_profile);
   if not exists (select 1 from public.cf_party_members where hero_id = p_hero and party_id = p.id) then
     raise exception 'cf:not-member' using errcode = 'P0001';
   end if;
@@ -619,16 +831,18 @@ create or replace function public.cf_party_leave(p_profile uuid, p_hero text) re
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   perform public.cf_own_hero(p_profile, p_hero);
-  perform public.cf_tick();
+  perform public.cf_tick(p_profile);
   return public.cf_party_drop(p_hero, 'left', p_hero, '{}'::jsonb) is not null;
 end $$;
 
--- A deleted hero leaves its party, and so do a deleted profile's heroes.
+-- A deleted hero leaves its party and its invites are cancelled; the same for a
+-- deleted profile's heroes.
 create or replace function public.cf_party_on_hero() returns trigger
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   if new.deleted and not old.deleted then
     perform public.cf_party_drop(new.id, 'left', new.id, '{"why":"deleted"}'::jsonb);
+    update public.cf_invites set status = 'cancelled', resolved_at = now() where hero_id = new.id and status = 'pending';
   end if;
   return new;
 end $$;
@@ -637,7 +851,9 @@ language plpgsql security definer set search_path = public, pg_temp as $$
 declare h text;
 begin
   if new.deleted_at is not null and old.deleted_at is null then
-    for h in select hero_id from public.cf_party_members where profile_id = new.id loop
+    update public.cf_invites set status = 'cancelled', resolved_at = now()
+     where status = 'pending' and hero_id in (select id from public.cf_heroes where profile_id = new.id);
+    for h in select hero_id from public.cf_party_members where profile_id = new.id order by party_id loop
       perform public.cf_party_drop(h, 'left', h, '{"why":"deleted"}'::jsonb);
     end loop;
   end if;
@@ -701,13 +917,15 @@ end $$;
 -- sender cancels, or 24 hours pass, and the sender's device claims that return
 -- here (settled_at) so it happens once.
 
--- Pending sends older than 24 hours expire. Called by every send function, so
+-- Pending sends older than 24 hours expire, and invites older than 12. Called by every send function, so
 -- it doesn't wait for the nightly clean-up.
 create or replace function public.cf_expire() returns void
 language sql security definer set search_path = public, pg_temp as $$
   update public.cf_events set status = 'expired', resolved_at = now(),
          settled_at = case when kind = 'give' then null else now() end
    where status = 'pending' and kind <> 'buff_end' and created_at < now() - interval '24 hours';
+  update public.cf_invites set status = 'expired', resolved_at = now()
+   where status = 'pending' and created_at < now() - interval '12 hours';
 $$;
 
 -- Send healing, temporary HP or an item to another hero in your party.
@@ -732,7 +950,7 @@ begin
   if found then
     return json_build_object('id', e.id, 'status', e.status, 'created_at', e.created_at, 'again', true);
   end if;
-  perform public.cf_tick();
+  perform public.cf_tick(p_profile);
   perform public.cf_expire();
   if p_kind not in ('heal', 'temp_hp', 'give', 'buff', 'buff_end') then raise exception 'cf:bad-kind' using errcode = 'P0001'; end if;
   select party_id into pid from public.cf_party_members where hero_id = p_from;
@@ -805,13 +1023,28 @@ end $$;
 -- What your profile's devices have to act on: sends to your heroes that are
 -- pending, or undone after they were applied (to reverse), and items your
 -- heroes sent that are resolved but not yet settled (to take back or let go).
--- Also the parties your heroes are in, so the app can listen for nudges.
+-- Also the parties your heroes are in and your own channel's name (topic), so
+-- the app can listen for nudges, and invites waiting for your answer.
 create or replace function public.cf_inbox(p_profile uuid) returns json
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   perform public.cf_live(p_profile);
   perform public.cf_expire();
   return json_build_object(
+    'topic', (select topic from public.cf_profiles where id = p_profile),
+    'invites_off', (select invites_off from public.cf_profiles where id = p_profile),
+    'invites', coalesce((
+    select json_agg(w order by w.id) from (
+      select i.id, i.hero_id as hero, coalesce(nullif(btrim(h.data->>'name'), ''), 'An unnamed hero') as hero_name,
+             i.party_id, p.name as party, i.created_at,
+             coalesce(nullif(btrim(hb.data->>'name'), ''), 'An unnamed hero') as by, pr.name as player
+        from public.cf_invites i
+        join public.cf_heroes h on h.id = i.hero_id and h.profile_id = p_profile and not h.deleted
+        join public.cf_parties p on p.id = i.party_id and p.deleted_at is null
+        join public.cf_profiles pr on pr.id = p.created_by_profile
+        left join public.cf_heroes hb on hb.id = p.created_by_hero
+       where i.status = 'pending'
+       order by i.id limit 50) w), '[]'::json),
     'parties', coalesce((select json_agg(distinct m.party_id) from public.cf_party_members m
                           join public.cf_heroes h on h.id = m.hero_id and not h.deleted
                          where m.profile_id = p_profile), '[]'::json),
@@ -886,7 +1119,7 @@ language plpgsql security definer set search_path = public, pg_temp as $$
 declare e public.cf_events; tp uuid; fp uuid; n int := 0;
 begin
   perform public.cf_live(p_profile);
-  perform public.cf_tick();
+  perform public.cf_tick(p_profile);
   perform public.cf_expire();
   select * into e from public.cf_events where id = p_event and kind in ('heal', 'temp_hp', 'give', 'buff', 'buff_end') for update;
   if not found then raise exception 'cf:no-event' using errcode = 'P0001'; end if;
@@ -935,8 +1168,8 @@ end $$;
 -- Removes profiles deleted over 30 days ago (with their characters). Keeps
 -- every copy from the last 30 days, then the newest per character per day up
 -- to 180 days, then one per week. Clears old rate counters and portraits that
--- nothing refers to, party log lines older than 30 days, and parties closed
--- over 30 days ago.
+-- nothing refers to, party log lines older than 30 days, answered invites older
+-- than 7 days, and parties closed over 30 days ago.
 create or replace function public.cf_prune() returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
@@ -951,6 +1184,7 @@ begin
    where v.id = old.id and old.n > 1;
   delete from public.cf_rate where minute < now() - interval '1 hour';
   perform public.cf_expire();
+  delete from public.cf_invites where status <> 'pending' and created_at < now() - interval '7 days';
   -- Not an item that hasn't got back to its sender yet (it would be lost),
   -- unless no device of theirs has picked it up in 180 days.
   delete from public.cf_events where created_at < now() - interval '30 days'
@@ -966,7 +1200,8 @@ begin
 end $$;
 
 -- Who may call what.
-revoke execute on function public.cf_tick(), public.cf_live(uuid), public.cf_prune(), public.cf_limits(),
+revoke execute on function public.cf_tick(uuid, text), public.cf_nudge(text), public.cf_nudge_profile(uuid),
+  public.cf_search(text, text), public.cf_live(uuid), public.cf_prune(), public.cf_limits(),
   public.cf_keep(text, uuid, jsonb, boolean, timestamptz, text),
   public.cf_own_hero(uuid, text), public.cf_event(uuid, text, text, text, jsonb, text, boolean),
   public.cf_party_json(uuid), public.cf_my_party(uuid, uuid), public.cf_event_room(uuid),
@@ -986,7 +1221,10 @@ grant execute on function
   public.cf_party_leave(uuid, text), public.cf_party_members(uuid, text),
   public.cf_party_log(uuid, text, bigint, timestamptz),
   public.cf_send(uuid, text, text, text, jsonb, text), public.cf_inbox(uuid),
-  public.cf_resolve(uuid, bigint, text)
+  public.cf_resolve(uuid, bigint, text),
+  public.cf_party_search(uuid, text), public.cf_party_invite(uuid, uuid, text),
+  public.cf_party_uninvite(uuid, uuid, text), public.cf_party_answer(uuid, bigint, boolean, boolean),
+  public.cf_set_invites(uuid, boolean)
   to anon, authenticated;
 
 -- Run cf_prune() every night at 03:17 UTC, if pg_cron is available (it is on

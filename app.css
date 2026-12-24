@@ -11195,3 +11195,51 @@ html:root .cf-lvl.ready { outline: 2px solid var(--ok); outline-offset: 1px; fon
   html:root .cf-play .cf-xp-bar { order: 1; flex-basis: 100%; }
   html:root .cf-play .cf-xp-to { margin-left: auto; }
 }
+
+/* Party invites: heroes found and invites waiting (Story view), Invites off (Profiles) */
+html:root .cf-play .cf-party-found {
+  list-style: none;
+  margin: 6px 0 12px;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+html:root .cf-play .cf-party-found li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+}
+html:root .cf-play .cf-party-found li > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+html:root .cf-play .cf-party-found li > :last-child {
+  flex: none;
+}
+.cf-inv-off {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  cursor: pointer;
+}
+.cf-inv-off input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+}
+.cf-sync-join > p {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+}
+@media (any-pointer: coarse) {
+  html:root .cf-play .cf-party-found .btn,
+  html:root .cf-play .cf-party-add .cf-party-row :is(.btn, input),
+  .cf-ptoast .btn {
+    min-height: 44px;
+  }
+}

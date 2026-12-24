@@ -262,7 +262,7 @@ test("profiles are capped, deleted ones included, with a clear message", async (
     input: `begin;
       insert into cf_profiles (name, deleted_at)
         select 'T-pad-' || g, case when g % 2 = 0 then now() end
-        from generate_series(1, greatest(0, 100 - (select count(*) from cf_profiles))) g;
+        from generate_series(1, greatest(0, 1000 - (select count(*) from cf_profiles))) g;
       select cf_add_profile('T-over');
       rollback;`,
     encoding: "utf8",
@@ -309,10 +309,10 @@ test("history copies are capped per day: site-wide, and per profile so one can't
   })
     .trim()
     .split("\n");
-  // The flooding profile stops at 60; another profile still gets its copies.
-  expect(out).toEqual(["80", "60", "10", "10"]);
+  // The flooding profile stops at 40; another profile still gets its copies.
+  expect(out).toEqual(["80", "40", "10", "10"]);
   const lim = JSON.parse(sql("select cf_limits()"));
-  expect(lim).toMatchObject({ versions_per_day: 200, versions_per_profile_day: 60, portraits: 100 });
+  expect(lim).toMatchObject({ versions_per_day: 500, versions_per_profile_day: 40, portraits: 300 });
 });
 
 test("XP and the levelling choice follow a hero to another device", async ({ browser }) => {
