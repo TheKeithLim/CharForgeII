@@ -18,6 +18,7 @@
 - Database: new kinds `buff` and `buff_end` in `cf_send`, `cf_inbox` and `cf_resolve`, with checks on every field, at most 3 heroes per cast, and endings that never expire. Party members now include their effects, conditions and concentration. Run `supabase/schema.sql` again.
 
 ### Fixed
+- Healing or temporary HP is no longer lost when the device that received it closes before saving, or when no other device was open in the next 10 minutes. The database now notes when a save includes each one; any that no save has included is applied by the hero's next device to sync, once, however long after. Run `supabase/schema.sql` again. Until then the 10-minute check below still applies.
 - Healing or temporary HP could be lost when two devices open on the same hero saved it at the same moment (the server keeps one copy). Each device now checks the last 10 minutes of healing sent to its heroes, and applies any that its copy has no record of, once. Run `supabase/schema.sql` again.
 - Receiving a buff no longer cuts a hero's record of received healing and buffs to 30 (it's 100, as for healing), which could make a recent heal apply twice after a very busy ten minutes.
 

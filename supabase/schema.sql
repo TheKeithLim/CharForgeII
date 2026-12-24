@@ -125,6 +125,22 @@ create table if not exists public.cf_events (
 alter table public.cf_events add column if not exists client_key text;
 alter table public.cf_events add column if not exists applied_at timestamptz;
 alter table public.cf_events add column if not exists settled_at timestamptz;
+-- When a save of the target hero first included an applied heal / temp_hp
+-- (cf_save). Applied but never saved means the change was lost (see "hp" in
+-- cf_inbox). Filled in for older rows once, when the column is added: running
+-- this script again must not mark a lost one as saved.
+do $$
+begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public'
+                  and table_name = 'cf_events' and column_name = 'saved_at') then
+    alter table public.cf_events add column saved_at timestamptz;
+    update public.cf_events e set saved_at = now()
+     where e.kind in ('heal', 'temp_hp') and e.applied_at is not null
+       and (e.applied_at < now() - interval '10 minutes'
+            or exists (select 1 from public.cf_heroes h
+                        where h.id = e.to_hero and h.data->'play'->'cfApplied' ? e.id::text));
+  end if;
+end $$;
 -- Phase 1 allowed no "_" in a kind; temp_hp needs one.
 alter table public.cf_events drop constraint if exists cf_events_kind_check;
 alter table public.cf_events add constraint cf_events_kind_check check (kind ~ '^[a-z][a-z_-]{0,23}$');
@@ -132,6 +148,8 @@ create index if not exists cf_events_party on public.cf_events (party_id, id);
 create index if not exists cf_events_day on public.cf_events (created_at);
 create unique index if not exists cf_events_key on public.cf_events (from_hero, client_key) where client_key is not null;
 create index if not exists cf_events_to on public.cf_events (to_hero, status);
+create index if not exists cf_events_unsaved on public.cf_events (to_hero, id)
+  where status = 'applied' and saved_at is null and kind in ('heal', 'temp_hp');
 create index if not exists cf_events_open on public.cf_events (status, created_at) where status = 'pending';
 
 -- Close the tables to the website's key. Only the functions below can reach them.
@@ -342,6 +360,10 @@ begin
      set data = p_data, deleted = coalesce(p_deleted, false), rev = rev + 1, updated_at = now()
    where id = p_id
   returning rev into r;
+  -- The healing and temporary HP this copy includes can't be lost any more.
+  update public.cf_events set saved_at = now()
+   where to_hero = p_id and status = 'applied' and saved_at is null and kind in ('heal', 'temp_hp')
+     and p_data->'play'->'cfApplied' ? id::text;
   return json_build_object('ok', true, 'rev', r);
 end $$;
 
@@ -836,16 +858,17 @@ begin
                               or (x.from_hero = b.to_hero and x.to_hero = b.from_hero)))
        order by b.id desc
        limit 200) y), '[]'::json),
-    -- Healing and temporary HP applied to your heroes 20 seconds to 10 minutes
-    -- ago. A device whose copy of the hero has no record of one applies it (its
-    -- change was lost when another device saved the hero at the same moment).
+    -- Healing and temporary HP applied to your heroes over 20 seconds ago that no
+    -- save has included. A device whose copy of the hero has no record of one
+    -- applies it (its change was lost: another device saved the hero at the same
+    -- moment, or the device that claimed it closed before saving).
     'hp', coalesce((
     select json_agg(z order by z.id) from (
       select e.id, e.kind, e.to_hero, e.payload, e.applied_at
         from public.cf_events e
         join public.cf_heroes ht on ht.id = e.to_hero and ht.profile_id = p_profile and not ht.deleted
-       where e.kind in ('heal', 'temp_hp') and e.status = 'applied'
-         and e.applied_at between now() - interval '10 minutes' and now() - interval '20 seconds'
+       where e.kind in ('heal', 'temp_hp') and e.status = 'applied' and e.saved_at is null
+         and e.applied_at < now() - interval '20 seconds'
        order by e.id
        limit 100) z), '[]'::json));
 end $$;

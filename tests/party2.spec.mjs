@@ -600,6 +600,7 @@ test("a heal lost to another device's save at the same moment is applied again, 
   // Another device saves Bors at that moment from a copy without the heal, and
   // wins: the server's copy is back at 2 HP, with no record of the heal.
   sql(`update cf_heroes set data = jsonb_set(jsonb_set(data, '{play,hp}', '2'), '{play,cfApplied}', '{}'), rev = rev + 1, updated_at = now() where id = '${b.id}'`);
+  sql(`update cf_events set saved_at = null where kind = 'heal' and to_hero = '${b.id}'`); // the heal never reached a save
   for (const x of [b, b2]) await poll(async () => (await wake(x.page), hpOf(x))).toBe(2);
   // Once the heal is 20 seconds old, a device puts it back: 7 everywhere, once.
   sql(`update cf_events set applied_at = now() - interval '1 minute' where kind = 'heal' and to_hero = '${b.id}'`);
@@ -636,4 +637,76 @@ test("a buff doesn't push a recent heal out of the hero's records, so it isn't a
   for (let i = 0; i < 4; i++) (await wake(b.page), await b.page.waitForTimeout(600));
   expect(await hpOf(b)).toBe(7);
   expect(dbHero(b.id).play.hp).toBe(7);
+});
+
+const healId = (id) => sql(`select id from cf_events where kind = 'heal' and to_hero = '${id}'`);
+const saved = (id) => sql(`select saved_at is not null from cf_events where id = ${id}`) === "t";
+
+test("a heal claimed by a device that died is put back by another device, however long after", async ({ browser }) => {
+  const a = await heroOn(browser, "sv-a", "Life Cleric", "Mira");
+  const b = await heroOn(browser, "sv-b", "Champion Fighter", "Bors");
+  await party(a, b);
+  await setHp(b, 2);
+  await poll(() => dbHero(b.id).play.hp).toBe(2);
+  await b.page.context().close();
+  await a.page.reload();
+  await cmd(a.page, "/heal bors 5");
+  await poll(() => healId(b.id)).not.toBe("");
+  // The device claims the heal, then dies before saving the hero.
+  const id = healId(b.id);
+  expect((await rpc("cf_resolve", { p_profile: profileId(b.prof), p_event: Number(id), p_action: "apply" })).body.ok).toBe(true);
+  sql(`update cf_events set applied_at = now() - interval '3 hours' where id = ${id}`);
+  const b2 = await sameProfile(browser, b);
+  await poll(async () => (await wake(b2.page), hpOf(b2))).toBe(7);
+  await poll(() => dbHero(b.id).play.hp).toBe(7);
+  await poll(() => saved(id)).toBe(true);
+  for (let i = 0; i < 3; i++) (await wake(b2.page), await b2.page.waitForTimeout(500));
+  expect(await hpOf(b2)).toBe(7);
+});
+
+test("a heal that was saved is never put back again, even once the hero's record of it is gone", async ({ browser }) => {
+  const a = await heroOn(browser, "sr-a", "Life Cleric", "Mira");
+  const b = await heroOn(browser, "sr-b", "Champion Fighter", "Bors");
+  await party(a, b);
+  await setHp(b, 2);
+  await a.page.reload();
+  await cmd(a.page, "/heal bors 5");
+  await poll(async () => (await wake(b.page), hpOf(b))).toBe(7);
+  await poll(() => dbHero(b.id).play.hp).toBe(7);
+  const id = healId(b.id);
+  // 120 later records have pushed the heal's out.
+  sql(`update cf_heroes set data = jsonb_set(data, '{play,cfApplied}',
+        (select jsonb_object_agg((${id} + 1000 + i)::text, '{"k":"heal","g":0,"at":1}'::jsonb) from generate_series(1, 120) i)),
+        rev = rev + 1, updated_at = now() where id = '${b.id}'`);
+  sql(`update cf_events set applied_at = now() - interval '1 minute' where id = ${id}`);
+  const records = async () => Object.keys((await storage(b.page, CHARS)).find((c) => c.id === b.id).play.cfApplied);
+  await poll(async () => (await wake(b.page), (await records()).length)).toBe(120);
+  for (let i = 0; i < 4; i++) (await wake(b.page), await b.page.waitForTimeout(500));
+  expect(await hpOf(b)).toBe(7);
+  expect(dbHero(b.id).play.hp).toBe(7);
+});
+
+test("only a save that wins marks a heal as saved, and only for the hero it was sent to", async ({ browser }) => {
+  const a = await heroOn(browser, "sc-a", "Life Cleric", "Mira");
+  const b = await heroOn(browser, "sc-b", "Champion Fighter", "Bors");
+  await party(a, b);
+  await b.page.context().close();
+  await a.page.context().close();
+  const [pa, pb] = [profileId(a.prof), profileId(b.prof)];
+  const id = (await rpc("cf_send", { p_profile: pa, p_from: a.id, p_to: b.id, p_kind: "heal", p_payload: { amount: 5 }, p_key: uniq("key").replace(/[^A-Za-z0-9]/g, "") })).body.id;
+  await rpc("cf_resolve", { p_profile: pb, p_event: id, p_action: "apply" });
+  const withRecord = (h) => ((h.play.cfApplied = { [id]: { k: "heal", g: 5, at: 1 } }), h);
+  const rev = (h) => Number(sql(`select rev from cf_heroes where id = '${h}'`));
+  const save = (p, h, base, data) => rpc("cf_save", { p_profile: p, p_id: h, p_base_rev: base, p_data: data });
+  // Lost to a newer save: kept in the history, not marked.
+  expect((await save(pb, b.id, rev(b.id) - 1, withRecord(dbHero(b.id)))).body.conflict).toBe(true);
+  expect(saved(id)).toBe(false);
+  // Won, but without the heal in it: not marked.
+  expect((await save(pb, b.id, rev(b.id), dbHero(b.id))).body.ok).toBe(true);
+  expect(saved(id)).toBe(false);
+  // Another hero's save can't mark it.
+  expect((await save(pa, a.id, rev(a.id), withRecord(dbHero(a.id)))).body.ok).toBe(true);
+  expect(saved(id)).toBe(false);
+  expect((await save(pb, b.id, rev(b.id), withRecord(dbHero(b.id)))).body.ok).toBe(true);
+  expect(saved(id)).toBe(true);
 });
