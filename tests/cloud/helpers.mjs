@@ -54,6 +54,30 @@ async function realtime(ctx) {
   });
 }
 
+/** Pass on what the database sent (realtime.send) on one topic to the pages
+ *  listening to it, once each, as Supabase does. Returns how many got it. */
+const pumped = new Set();
+export function rtPump(topic) {
+  let n = 0;
+  for (const m of JSON.parse(sql(`select coalesce(json_agg(m order by id), '[]') from realtime.messages m where topic = '${topic}' and not private`))) {
+    if (pumped.has(m.id)) continue;
+    const to = [...(hub.get("realtime:" + topic) || [])];
+    if (!to.length) continue;
+    (pumped.add(m.id), (n += to.length));
+    for (const o of to) o.send(JSON.stringify({ topic: "realtime:" + topic, event: "broadcast", payload: { type: "broadcast", event: m.event, payload: m.payload }, ref: null }));
+  }
+  return n;
+}
+/** Whether any page listens to a topic. */
+export const rtListening = (topic) => (hub.get("realtime:" + topic)?.size || 0) > 0;
+
+/** Put a hero in a party as its players would: the creator invites, the player accepts. */
+export async function join(creator, party, profile, hero) {
+  await rpc("cf_party_invite", { p_profile: creator, p_party: party, p_hero: hero });
+  const inv = ((await rpc("cf_inbox", { p_profile: profile })).body.invites || []).find((x) => x.hero === hero && x.party_id === party);
+  return (await rpc("cf_party_answer", { p_profile: profile, p_invite: inv?.id ?? 0, p_accept: true })).body;
+}
+
 /** A browser "device" whose copy of the site points at the local stand-in. */
 export async function device(browser, opts = {}) {
   const ctx = await browser.newContext({ serviceWorkers: "block", ...opts });

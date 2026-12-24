@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Party invites
+- Whoever started a party now finds heroes by name (the hero's or the player's, 3 letters or more) and invites them, instead of adding them. The player gets a message on the sheet with **Accept** and **Decline**. Invites wait 12 hours, at most 5 for one hero, and can be taken back. A hero in another party is asked before leaving it.
+- **Invites off**, on the Profiles page, stops new invites to that profile's heroes.
+- An invite reaches an open sheet at once, even if the hero isn't in a party; if that fails, within 30 seconds.
+- Making a profile now says that its name and its heroes' names can be found by name.
+- Limits are per profile or party, with higher totals for the site: 60 saves and other changes a minute and 40 history copies a day per profile, 3 parties per profile, 600 log lines a day per party; 1,000 profiles, 200 parties, 300 portraits, 500 history copies and 10,000 log lines a day in all. Saves by different people no longer wait for one shared counter.
+- Database: run `supabase/schema.sql` again. Until then the app adds heroes the old way. After it, a copy of the app from before this asks to be reloaded when it tries to add a hero.
+
 ### XP and milestone levelling
 - The builder has a **Levelling** choice next to Level: XP or Milestone. It's saved on the hero, so it's the same on every device. New heroes start with XP; Table rules → Levelling can change that. Heroes made before this are milestone, as they were, until switched.
 - XP heroes have an XP bar on the Play sheet: XP so far, what the next level needs, and **+ XP** to add some (or take some off) with a note. The last 20 entries are kept and the latest can be undone. `/xp 450 goblin ambush` does the same, with or without a party.

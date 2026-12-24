@@ -40842,10 +40842,12 @@ const cfRt = (() => {
   }
   const topic = (pid) => "realtime:cf-party-" + pid;
   return {
-    // The parties to listen to (ids), and where to send nudges.
-    set(c, ids, f) {
+    // The parties to listen to (ids), where to send nudges, and this profile's
+    // own channel, which the database nudges when an invite arrives or is answered.
+    set(c, ids, f, own) {
       ((cfg = c), (onNudge = f));
       const next = new Set((c ? ids : []).map(topic));
+      c && own && next.add("realtime:cf-user-" + own);
       for (const t of [...want]) next.has(t) || (want.delete(t), joined.has(t) && (send(t, "phx_leave", {}), joined.delete(t)));
       for (const t of next) want.has(t) || (want.add(t), ws?.readyState === 1 && join(t));
       want.size ? open() : ws && (ws.onclose = null, ws.close(), (ws = null), clearInterval(hb));
@@ -40886,7 +40888,8 @@ const cfCloud = (() => {
     notes = [],
     watch = null,
     toasts = [],
-    incoming = [];
+    incoming = [],
+    invites = [];
   const subs = new Set();
   const save = () => {
     try {
@@ -40903,10 +40906,14 @@ const cfCloud = (() => {
     "cf:no-hero": "This hero isn't saved in your profile online yet. Wait for it to sync, then try again.",
     "cf:in-party": "This hero is already in a party. Leave it first.",
     "cf:no-party": "That party has closed.",
-    "cf:not-creator": "Only the profile that started this party can add or remove heroes.",
+    "cf:not-creator": "Only the profile that started this party can invite or remove heroes.",
     "cf:other-party": "That hero is already in another party. Its player needs to leave that party first.",
     "cf:not-member": "That hero isn't in this party any more.",
     "cf:party-full": "That party is full (8 heroes).",
+    "cf:parties-full": "This profile already runs 3 parties, or started 3 today. Leave one, or try again tomorrow.",
+    "cf:invites-off": "That player isn't taking party invites.",
+    "cf:invites-full": "That hero already has 5 invites waiting. Try again once their player has answered some.",
+    "cf:no-invite": "That invite has expired or was taken back.",
     "cf:bad-name": "Give the party a name (up to 40 characters).",
     offline: "Offline. Changes are saved on this device and will sync when you're back online.",
   };
@@ -41301,10 +41308,16 @@ const cfCloud = (() => {
       return { ok: !1, err: e };
     }
   }
+  const listen = () => cfRt.set(me() ? cfg() : null, st.parties || [], () => kick(150), st.topic);
   async function inboxTick() {
     const res = await api("cf_inbox", { p_profile: me() });
     st.parties = res?.parties || [];
-    cfRt.set(cfg(), st.parties, () => kick(150));
+    // An older database sends no invites; the app then adds heroes the old way.
+    st.inv = Array.isArray(res?.invites);
+    st.topic = res?.topic || null;
+    st.invOff = !!res?.invites_off;
+    invites = res?.invites || [];
+    listen();
     const evs = res?.events || [];
     const inc = [];
     for (const ev of evs) {
@@ -41512,11 +41525,11 @@ const cfCloud = (() => {
     configured: () => !!cfg(),
     localCount: () => (get ? get().length : 0),
     on: (f) => (subs.add(f), () => subs.delete(f)),
-    view: () => ({ profile: st.profile, at: st.at, err, busy: !!busy, notes, toasts, incoming, outbox: st.outbox }),
+    view: () => ({ profile: st.profile, at: st.at, err, busy: !!busy, notes, toasts, incoming, invites, canInvite: st.inv, invitesOff: !!st.invOff, outbox: st.outbox }),
     me,
     bind(g, s) {
       ((get = g), (set = s), kick(500));
-      me() && st.parties?.length && cfRt.set(cfg(), st.parties, () => kick(150));
+      me() && (st.parties?.length || st.topic) && listen();
     },
     changed() {
       me() && !hold && (fxTick(), kick());
@@ -41543,7 +41556,7 @@ const cfCloud = (() => {
           hold = !1;
         }
       }
-      ((st = { ...blank(), profile: { id: p.id, name: p.name } }), (err = null), save(), emit());
+      ((st = { ...blank(), profile: { id: p.id, name: p.name } }), (invites = []), (err = null), save(), emit());
       await sync();
     },
     async create(name) {
@@ -41557,7 +41570,7 @@ const cfCloud = (() => {
     },
     // Stop using the profile here. Its heroes stay on this device, unsynced.
     async leave() {
-      (await settle().catch(() => {}), (st = blank()), (err = null), save(), emit());
+      (await settle().catch(() => {}), (st = blank()), (invites = []), (err = null), listen(), save(), emit());
     },
     // Delete the profile in use, with its heroes (restorable for 30 days).
     async removeProfile() {
@@ -41569,7 +41582,7 @@ const cfCloud = (() => {
       } finally {
         hold = !1;
       }
-      ((st = blank()), save(), emit());
+      ((st = blank()), (invites = []), listen(), save(), emit());
     },
     restoreProfile: (id) => api("cf_restore_profile", { p_profile: id }),
     // The party panel: which hero is on screen, its cached party, and actions.
@@ -41718,7 +41731,43 @@ const cfCloud = (() => {
       ((toasts = toasts.filter((t) => t.id !== id)), emit());
     },
     toast,
-    // The creator adds or removes any hero; h is the hero on screen, whose party it is.
+    // The creator finds heroes by name and invites them; h is the hero on screen,
+    // whose party it is.
+    findHeroes: (q) =>
+      api("cf_party_search", { p_profile: me(), p_query: q }).catch((e) => {
+        if (e.code === "cf:rate") e.message = "That's a lot of searches. Wait a minute, then try again.";
+        throw e;
+      }),
+    async invite(h, party, hero) {
+      await api("cf_party_invite", { p_profile: me(), p_party: party, p_hero: hero });
+      await partyLoad(h);
+    },
+    async uninvite(h, party, hero) {
+      await api("cf_party_uninvite", { p_profile: me(), p_party: party, p_hero: hero });
+      await partyLoad(h);
+    },
+    // Answer an invite to one of this profile's heroes. A hero in another party
+    // is asked first.
+    async answerInvite(i, yes) {
+      const ask = (sw) => api("cf_party_answer", { p_profile: me(), p_invite: i.id, p_accept: yes, p_switch: sw });
+      try {
+        const r = await ask(!1);
+        if (r?.switch) {
+          if (!window.confirm(`${i.hero_name} will leave ${r.switch} to join ${i.party}. Go ahead?`)) return;
+          await ask(!0);
+        }
+      } catch (e) {
+        // Gone for good: show why, and drop it at the next sync.
+        e.code === "cf:no-invite" && kick(4000);
+        throw e;
+      }
+      ((invites = invites.filter((x) => x.id !== i.id)), emit(), kick(150));
+      yes && mine(i.hero) && (await partyLoad(i.hero).catch(() => {}));
+    },
+    async setInvitesOff(off) {
+      ((st.invOff = !!(await api("cf_set_invites", { p_profile: me(), p_off: off }))), save(), emit());
+    },
+    // With a database from before invites, the creator adds any hero directly.
     partyHeroes: () => api("cf_party_heroes"),
     async addToParty(h, party, hero) {
       await api("cf_party_add", { p_profile: me(), p_party: party, p_hero: hero });
@@ -42036,6 +42085,25 @@ function CfProfilesPage({ onBack }) {
                   }),
                 ],
               }),
+              v.canInvite &&
+                l.jsxs("label", {
+                  className: "cf-inv-off",
+                  children: [
+                    l.jsx("input", {
+                      type: "checkbox",
+                      "aria-label": "Invites off",
+                      checked: v.invitesOff,
+                      disabled: work,
+                      onChange: (e) => {
+                        const on = e.target.checked;
+                        act(() => cfCloud.setInvitesOff(on));
+                      },
+                    }),
+                    l.jsxs("span", {
+                      children: [l.jsx("b", { children: "Invites off" }), l.jsx("span", { className: "muted small", children: " Nobody can invite this profile's heroes to a party." })],
+                    }),
+                  ],
+                }),
             ],
           })
         : l.jsx("p", {
@@ -42152,6 +42220,10 @@ function CfProfilesPage({ onBack }) {
             ],
           }),
           l.jsx("button", { type: "submit", className: "btn primary", disabled: work || !nm.trim(), children: "Make profile" }),
+          l.jsx("p", {
+            className: "muted small",
+            children: "Your profile's name and your heroes' names can be found by name by anyone who uses the site, so friends can invite your heroes to a party.",
+          }),
         ],
       }),
       mine &&
@@ -42917,18 +42989,21 @@ function CfParty({ c }) {
     [pick, setPick] = Z.useState(""),
     [list, setList] = Z.useState(null),
     [work, setWork] = Z.useState(null),
+    [q, setQ] = Z.useState(""),
+    [found, setFound] = Z.useState(null),
     [msg, setMsg] = Z.useState(null);
   Z.useEffect(() => (cfCloud.watchParty(c.id), () => cfCloud.watchParty(null)), [c.id, v.profile?.id]);
   const cur = cfCloud.party(c.id)?.p,
-    boss = !!cur && cur.creator_profile === v.profile?.id;
-  // Every hero, for the creator to add from; reloaded with each sync.
+    boss = !!cur && cur.creator_profile === v.profile?.id,
+    old = boss && v.canInvite === !1;
+  // An older database: every hero, for the creator to add from; reloaded with each sync.
   Z.useEffect(() => {
-    boss &&
+    old &&
       cfCloud.partyHeroes().then(
         (x) => (setList(x || []), setPick((y) => ((x || []).some((h) => h.hero === y && !h.party) ? y : ""))),
         (e) => setMsg(e.message),
       );
-  }, [boss, cur?.id, cur?.members.length, v.at]);
+  }, [old, cur?.id, cur?.members.length, v.at]);
   if (!cfCloud.configured()) return null;
   const head = l.jsx("h3", { children: "Party" });
   if (!v.profile)
@@ -42967,7 +43042,7 @@ function CfParty({ c }) {
         head,
         l.jsxs("p", {
           className: "muted small",
-          children: [c.name || "This hero", " isn't in a party. Start one and add your friends' heroes, or ask whoever started your party to add this hero. A hero can be in one party at a time."],
+          children: [c.name || "This hero", " isn't in a party. Start one and invite your friends' heroes, or ask whoever started your party to invite this hero. Invites show up here and wait 12 hours. A hero can be in one party at a time."],
         }),
         l.jsxs("div", {
           className: "cf-party-forms",
@@ -43054,6 +43129,121 @@ function CfParty({ c }) {
         ),
       }),
       boss &&
+        v.canInvite &&
+        l.jsxs("div", {
+          className: "cf-party-form cf-party-add",
+          children: [
+            p.invites?.length > 0 &&
+              l.jsxs(l.Fragment, {
+                children: [
+                  l.jsx("h4", { id: "cf-party-wait", children: "Waiting for an answer" }),
+                  l.jsx("ul", {
+                    className: "cf-party-found",
+                    "aria-labelledby": "cf-party-wait",
+                    children: p.invites.map((x) =>
+                      l.jsxs(
+                        "li",
+                        {
+                          children: [
+                            l.jsxs("span", { children: [l.jsx("strong", { children: x.name }), l.jsxs("span", { className: "muted small", children: [" ", x.profile] })] }),
+                            l.jsx("button", {
+                              type: "button",
+                              className: "btn small ghost",
+                              "aria-label": `Take back the invite to ${x.name}`,
+                              disabled: !!work,
+                              onClick: act("un" + x.hero, () => cfCloud.uninvite(c.id, p.id, x.hero)),
+                              children: "Take back",
+                            }),
+                          ],
+                        },
+                        x.hero,
+                      ),
+                    ),
+                  }),
+                ],
+              }),
+            l.jsxs("form", {
+              role: "search",
+              onSubmit: act("find", async () => {
+                const t = q.trim();
+                if (t.replace(/[\s\p{P}\p{S}]/gu, "").length < 3) return setFound({ short: !0 });
+                setFound({ q: t, list: (await cfCloud.findHeroes(t)) || [] });
+              }),
+              children: [
+                l.jsx("label", { htmlFor: "cf-party-find", children: "Invite a hero" }),
+                l.jsxs("div", {
+                  className: "cf-party-row",
+                  children: [
+                    l.jsx("input", {
+                      id: "cf-party-find",
+                      type: "search",
+                      value: q,
+                      maxLength: 80,
+                      placeholder: "Hero or player name",
+                      autoComplete: "off",
+                      onChange: (e) => setQ(e.target.value),
+                    }),
+                    l.jsx("button", { type: "submit", className: "btn", disabled: !!work || !q.trim(), children: work === "find" ? "Searching…" : "Search" }),
+                  ],
+                }),
+              ],
+            }),
+            l.jsx("p", {
+              className: "muted small",
+              role: "status",
+              children: found?.short
+                ? "Type at least 3 letters."
+                : found
+                  ? found.list.length
+                    ? found.list.length === 20
+                      ? "The first 20 found. Type more of the name to narrow it down."
+                      : `${found.list.length} found.`
+                    : `No hero or player found with “${found.q}”.`
+                  : "Their player gets the invite and accepts or declines it within 12 hours.",
+            }),
+            found?.list?.length > 0 &&
+              l.jsx("ul", {
+                className: "cf-party-found",
+                "aria-label": "Heroes found",
+                children: found.list.map((x) => {
+                  const here = p.members.some((m) => m.hero === x.id),
+                    asked = p.invites?.some((i) => i.hero === x.id);
+                  return l.jsxs(
+                    "li",
+                    {
+                      children: [
+                        l.jsxs("span", {
+                          children: [
+                            l.jsx("strong", { children: x.name }),
+                            l.jsxs("span", {
+                              className: "muted small",
+                              children: [
+                                " ",
+                                [[x.level && `Level ${x.level}`, x.class && x.class.replace(/^./, (y) => y.toUpperCase())].filter(Boolean).join(" "), x.player].filter(Boolean).join(" · "),
+                              ],
+                            }),
+                          ],
+                        }),
+                        here || asked
+                          ? l.jsx("span", { className: "muted small", children: here ? "In the party" : "Invited" })
+                          : l.jsx("button", {
+                              type: "button",
+                              className: "btn small",
+                              "aria-label": `Invite ${x.name}`,
+                              disabled: !!work || p.members.length >= 8,
+                              onClick: act("inv" + x.id, () => cfCloud.invite(c.id, p.id, x.id)),
+                              children: work === "inv" + x.id ? "Inviting…" : "Invite",
+                            }),
+                      ],
+                    },
+                    x.id,
+                  );
+                }),
+              }),
+            p.members.length >= 8 && l.jsx("p", { className: "muted small", children: "The party is full (8 heroes)." }),
+          ],
+        }),
+      old &&
         l.jsxs("form", {
           className: "cf-party-form cf-party-add",
           onSubmit: act("add", () => cfCloud.addToParty(c.id, p.id, pick).then(() => setPick(""))),
@@ -43976,6 +44166,14 @@ function CfPartyToasts() {
     }
   };
   const items = [
+    ...v.invites.map((i) => ({
+      id: "i" + i.id,
+      msg: `${i.by} (${i.player}) invites ${i.hero_name} to the party “${i.party}”.`,
+      acts: [
+        ["Accept", () => cfCloud.answerInvite(i, !0)],
+        ["Decline", () => cfCloud.answerInvite(i, !1)],
+      ],
+    })),
     ...v.incoming.map((ev) => ({
       id: "g" + ev.id,
       msg: `${ev.from_name} wants to give ${ev.to_name} ${cfGiftName(ev.payload)}.`,

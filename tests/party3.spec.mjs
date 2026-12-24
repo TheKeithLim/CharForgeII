@@ -3,7 +3,7 @@
 // on, or by rests. Runs against the local Supabase stand-in.
 import { test, expect } from "@playwright/test";
 import { CHARS, storage, view } from "./helpers.mjs";
-import { PGRST, DB, device, rpc, sql, offline, uniq, cleanup, useProfile, profileId, heroesOf } from "./cloud/helpers.mjs";
+import { PGRST, DB, device, rpc, sql, offline, uniq, cleanup, useProfile, profileId, heroesOf, join } from "./cloud/helpers.mjs";
 
 test.skip(!PGRST || !DB, "needs the local Supabase stand-in (CF_PGRST, CF_DB_URL, CF_JWT_SECRET)");
 test.describe.configure({ timeout: 150_000 });
@@ -44,7 +44,7 @@ async function party(a, ...others) {
   const name = `T-P3-${Math.random().toString(36).slice(2, 7)}`;
   parties.push(name);
   const p = (await rpc("cf_party_create", { p_profile: profileId(a.prof), p_hero: a.id, p_name: name })).body;
-  for (const o of others) await rpc("cf_party_add", { p_profile: profileId(a.prof), p_party: p.id, p_hero: o.id });
+  for (const o of others) await join(profileId(a.prof), p.id, profileId(o.prof), o.id);
   for (const x of [a, ...others]) await wake(x.page);
   await a.page.waitForTimeout(1000);
   return p;
