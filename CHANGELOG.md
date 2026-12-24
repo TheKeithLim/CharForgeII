@@ -9,6 +9,10 @@
 - A buff ends, everywhere and once: when either side taps it off; when the caster's concentration ends, moves to another spell or the spell is cast again (on every target, including one that's offline when it happens); on a long rest; on a short rest if it lasts an hour or less. The caster's Undo (10 seconds) takes a cast off all its targets.
 - Database: new kinds `buff` and `buff_end` in `cf_send`, `cf_inbox` and `cf_resolve`, with checks on every field, at most 3 heroes per cast, and endings that never expire. Party members now include their effects, conditions and concentration. Run `supabase/schema.sql` again.
 
+### Fixed
+- Healing or temporary HP could be lost when two devices open on the same hero saved it at the same moment (the server keeps one copy). Each device now checks the last 10 minutes of healing sent to its heroes, and applies any that its copy has no record of, once. Run `supabase/schema.sql` again.
+- Receiving a buff no longer cuts a hero's record of received healing and buffs to 30 (it's 100, as for healing), which could make a recent heal apply twice after a very busy ten minutes.
+
 ### Parties: giving coins
 - Give coins… on an ally's card (an amount and pp, gp, ep, sp or cp), or `/give bors 5 gp` (Tab completes the coin). The giver confirms; the coins leave their purse at once and show under "On its way" in Gear; the ally accepts or declines; declined, cancelled or not answered in 24 hours, they come back. Each happens once, even with two of the ally's devices open.
 - You can't give more than you have, or part of a coin. The database also checks the amount: whole copper, 1 cp to 100,000 gp, matching what was typed.
