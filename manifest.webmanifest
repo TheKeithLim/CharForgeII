@@ -1,6 +1,6 @@
 {
-  "name": "Character Forge",
-  "short_name": "CharForge",
+  "name": "Herobinder",
+  "short_name": "Herobinder",
   "description": "Build and play D&D 5e characters.",
   "start_url": "./",
   "scope": "./",

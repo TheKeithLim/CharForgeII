@@ -47,7 +47,7 @@ test("a changed file brings up the Reload prompt, and Reload loads it", async ({
   await installed(page);
   await appendFile(path.join(dir, "app.css"), "\n/* deploy-marker */\n");
   await page.reload();
-  await expect(page.locator("#cf-upd")).toContainText("A new version of Character Forge is ready");
+  await expect(page.locator("#cf-upd")).toContainText("A new version of Herobinder is ready");
   await page.locator("#cf-upd").getByRole("button", { name: "Reload" }).click();
   await page.waitForLoadState();
   const css = await page.evaluate(() => fetch("app.css").then((r) => r.text()));

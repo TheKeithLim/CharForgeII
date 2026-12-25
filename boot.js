@@ -78,7 +78,7 @@
       t.setAttribute("role", "status");
       t.style.cssText = "top:1rem;bottom:auto";
       t.innerHTML =
-        '<span>A new version of Character Forge is ready.</span><button type="button" class="btn small">Reload</button><button type="button" class="cf-toast-x" aria-label="Dismiss">\u00d7</button>';
+        '<span>A new version of Herobinder is ready.</span><button type="button" class="btn small">Reload</button><button type="button" class="cf-toast-x" aria-label="Dismiss">\u00d7</button>';
       var b = t.querySelectorAll("button");
       b[0].onclick = function () {
         location.reload();

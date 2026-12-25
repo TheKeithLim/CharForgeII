@@ -1,11 +1,14 @@
-// Character Forge offline cache.
+// Herobinder offline cache.
 //
 // Every app file is saved as one set. Pages and files are always served from
 // that saved set, so the app opens with no signal and never mixes old and new
 // files. Each time the app is opened, the worker fetches the whole set again in
 // the background. If anything changed and every file arrived, it swaps in the
 // new set and tells open tabs, which offer a Reload.
-const CACHE = "cfp-v1";
+// Every app under this site's address shares one set of caches, and the copy at the
+// app's old address used "cfp-v1". So this name, and the prefix cleaned up below,
+// must be this app's own.
+const CACHE = "herobinder-v1";
 const FLAG = "./__cf-update-ready";
 const FILES = [
   "./",
@@ -46,7 +49,7 @@ self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith("cfp-") && k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith("herobinder-") && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });

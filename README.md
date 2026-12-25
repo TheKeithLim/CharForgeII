@@ -1,7 +1,7 @@
-# Character Forge
+# Herobinder
 
 Build and play D&D 5e (2014) characters in the browser. Live at
-https://thekeithlim.github.io/CharForgeII/
+https://thekeithlim.github.io/herobinder/
 
 Characters are saved in the player's browser (localStorage, under `cfpublic.` and `cfp.` names, so this public build never reads or overwrites the friends' build at thekeithlim.github.io/CharForge/, which shares the same browser storage). With [online
 profiles](#online-profiles-supabase) set up, a player's heroes are also kept
@@ -12,7 +12,7 @@ online in their profile and follow it to any device. The app works offline and c
 GitHub Pages serves the repository root from `main`. There is **no build
 step**: merging to `main` publishes the files as they are, usually within a
 minute or two. Players who already have the app open see "A new version of
-Character Forge is ready" with a Reload button.
+Herobinder is ready" with a Reload button.
 
 ## Files
 
@@ -37,7 +37,9 @@ elements, and so on). Give things proper names as you work on them.
 
 Add it to `FILES` in `sw.js`, or offline mode will break, and to `SITE` in
 `tests/offline.spec.mjs`. Bump `CACHE` in `sw.js` only if you need to force
-every player's cache to be rebuilt.
+every player's cache to be rebuilt, and keep its `herobinder-` prefix: other
+apps on the same site share the browser's caches. All paths are relative, so the
+app works from any folder.
 
 ## Running it locally
 
@@ -145,7 +147,7 @@ is out, the party closes. If whoever started it leaves, the hero who has been
 in it longest runs it instead; a deleted hero leaves its party. Log lines are
 kept 30 days.
 
-**DM tables.** A DM's map on another site (BMaps) can make a table and invite
+**DM tables.** A DM's map on another site (Dungeonbinder) can make a table and invite
 heroes or whole parties to it, with the `cf_table_*` functions in
 `supabase/schema.sql`. The DM needs no profile: the map gets a random key, and
 the database keeps only a hash of it. The player joins, declines or blocks the
