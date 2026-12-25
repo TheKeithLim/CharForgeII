@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## v1.22 — 2026-12-25
+
+### New name
+- Character Forge is now called **Herobinder**. The DM's map it works with is now called Dungeonbinder.
+- New web address: https://thekeithlim.github.io/herobinder/. **Open the map** goes to Dungeonbinder's new address.
+- Your heroes, profile, homebrew and tables stay as they are. Backups made before this still restore. New ones are named `herobinder-backup-…`.
 
 ### Initiative at a DM table
 - When the DM's map asks for initiative, the sheet offers **Roll initiative** with the hero's bonus, **Advantage** and **Disadvantage**, using the same dice as always. The total goes to the map and shows on all the hero's devices. Tapping the initiative number answers too; at other times it just rolls, as before.

@@ -40,5 +40,5 @@ export function serve(root, port = 0) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = path.resolve(process.argv[2] || path.join(path.dirname(fileURLToPath(import.meta.url)), ".."));
   const port = Number(process.env.PORT) || 8080;
-  serve(root, port).then(() => console.log(`Character Forge on http://127.0.0.1:${port}/`));
+  serve(root, port).then(() => console.log(`Herobinder on http://127.0.0.1:${port}/`));
 }

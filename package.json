@@ -1,7 +1,7 @@
 {
   "name": "character-forge",
   "private": true,
-  "description": "Character Forge: static app served by GitHub Pages. No build step; package.json is only for the tests.",
+  "description": "Herobinder: static app served by GitHub Pages. No build step; package.json is only for the tests.",
   "scripts": {
     "serve": "node tests/serve.mjs",
     "test": "playwright test"

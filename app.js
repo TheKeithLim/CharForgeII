@@ -29201,7 +29201,7 @@ function Em() {
   return l.jsx("footer", {
     className: "pp-foot",
     children:
-      "Character Forge · summaries are the app’s own; full rules text comes from the SRD 5.1 (CC-BY-4.0). Page numbers refer to the Player’s Handbook (2014).",
+      "Herobinder · summaries are the app’s own; full rules text comes from the SRD 5.1 (CC-BY-4.0). Page numbers refer to the Player’s Handbook (2014).",
   });
 }
 // A readable name for a stored pick id (skill, item, spell); camelCase ids are split as a fallback.
@@ -42007,7 +42007,7 @@ const cfTableLine = (ev) =>
   `DM: ${ev.payload?.amount ?? "?"} ${ev.kind === "heal" ? "healing" : "damage"} to ${ev.to_name}` + cfSentAgo(ev);
 // The DM's map. Only ever this address, with a room code that looks like one.
 const cfMapUrl = (room, channel) =>
-  /^[A-Z0-9-]{1,24}$/.test(room || "") ? `https://thekeithlim.github.io/BMaps/${channel === "preview" ? "preview/" : ""}#room=${room}` : null;
+  /^[A-Z0-9-]{1,24}$/.test(room || "") ? `https://thekeithlim.github.io/dungeonbinder/${channel === "preview" ? "preview/" : ""}#room=${room}` : null;
 const cfHistOpen = (id, name) => window.dispatchEvent(new CustomEvent("cf-hist-open", { detail: { id, name } }));
 // Home page line: which profile this device uses, or an invitation to pick one.
 // Header button: the profile this device uses, always in view.
@@ -42219,7 +42219,7 @@ function CfProfilesPage({ onBack }) {
       children: [
         head,
         l.jsx("p", {
-          children: "Online profiles aren't set up on this copy of Character Forge. Your heroes are saved in this browser only.",
+          children: "Online profiles aren't set up on this copy of Herobinder. Your heroes are saved in this browser only.",
         }),
       ],
     });
@@ -42882,7 +42882,7 @@ function bj({
       n.length > 0 && l.jsx(CfStarters, { onPick: st }),
       l.jsx("p", {
         className: "cf-ver muted tiny",
-        children: "Character Forge v1.21",
+        children: "Herobinder v1.22",
       }),
     ],
   });
@@ -46877,7 +46877,7 @@ function Hw() {
                     },
                     onExportAll: () =>
                       lc(
-                        `character-forge-backup-${new Date().toISOString().slice(0, 10)}.json`,
+                        `herobinder-backup-${new Date().toISOString().slice(0, 10)}.json`,
                         { characters: d.characters, homebrew: u },
                       ),
                     onImport: B,
@@ -46897,7 +46897,7 @@ function Hw() {
               type: "button",
               className: "brand",
               onClick: () => p(""),
-              "aria-label": "Character Forge home",
+              "aria-label": "Herobinder home",
               children: [
                 l.jsx("span", {
                   className: "brand-mark",
@@ -46906,7 +46906,7 @@ function Hw() {
                 }),
                 l.jsx("span", {
                   className: "cf-brand-txt",
-                  children: " Character Forge",
+                  children: " Herobinder",
                 }),
               ],
             }),

@@ -1,0 +1,247 @@
+{
+  "characters": [
+    {
+      "schema": 1,
+      "id": "d8a0827c-d8ed-403c-92e8-30367877802c",
+      "name": "",
+      "player": "",
+      "level": 1,
+      "raceId": "dwarf",
+      "subraceId": "hill-dwarf",
+      "classId": "cleric",
+      "subclassId": "life",
+      "backgroundId": "acolyte",
+      "abilityMethod": "standard",
+      "base": {
+        "str": 14,
+        "dex": 10,
+        "con": 13,
+        "int": 8,
+        "wis": 15,
+        "cha": 12
+      },
+      "rolls": [],
+      "choices": {
+        "dwarf-tool": [
+          "smiths-tools"
+        ],
+        "cleric-skills": [
+          "medicine",
+          "persuasion"
+        ],
+        "acolyte-languages": [
+          "Celestial",
+          "Elvish"
+        ]
+      },
+      "hpMethod": "average",
+      "hpRolls": [],
+      "equipmentMode": "package",
+      "equipment": {
+        "0": {
+          "option": 0,
+          "picks": []
+        },
+        "1": {
+          "option": 2,
+          "picks": []
+        },
+        "2": {
+          "option": 0,
+          "picks": []
+        },
+        "3": {
+          "option": 0,
+          "picks": []
+        }
+      },
+      "startingGold": null,
+      "purchases": {},
+      "extraItems": {},
+      "details": {
+        "alignment": "Neutral Good",
+        "age": "",
+        "height": "",
+        "weight": "",
+        "eyes": "",
+        "hair": "",
+        "skin": "",
+        "appearance": "",
+        "backstory": "",
+        "traits": "",
+        "ideals": "",
+        "bonds": "",
+        "flaws": "",
+        "portrait": ""
+      },
+      "overrides": {},
+      "asi": {},
+      "feats": {},
+      "spells": {
+        "cantrips": [
+          "guidance",
+          "sacred-flame",
+          "spare-the-dying"
+        ],
+        "known": [],
+        "prepared": [
+          "healing-word",
+          "guiding-bolt",
+          "shield-of-faith",
+          "sanctuary"
+        ]
+      },
+      "multiclass": [],
+      "mcSpells": {},
+      "play": {
+        "hp": null,
+        "temp": 0,
+        "hitDiceUsed": 0,
+        "slotsUsed": [],
+        "used": {},
+        "deathSaves": {
+          "success": 0,
+          "fail": 0
+        },
+        "inspiration": false,
+        "concentration": null
+      },
+      "createdAt": "2026-12-25T12:16:40.761Z",
+      "updatedAt": "2026-12-25T12:16:40.763Z",
+      "levelling": "xp",
+      "cfStarter": "life-cleric"
+    },
+    {
+      "schema": 1,
+      "id": "83eee42e-734c-4112-9f90-31bc2b90d03b",
+      "name": "Bors",
+      "player": "",
+      "level": 1,
+      "raceId": "human",
+      "subraceId": "standard-human",
+      "classId": "fighter",
+      "subclassId": "champion",
+      "backgroundId": "soldier",
+      "abilityMethod": "standard",
+      "base": {
+        "str": 15,
+        "dex": 13,
+        "con": 14,
+        "int": 8,
+        "wis": 12,
+        "cha": 10
+      },
+      "rolls": [],
+      "choices": {
+        "human-language": [
+          "Orc"
+        ],
+        "fighter-skills": [
+          "perception",
+          "survival"
+        ],
+        "fighter-fighting-style": [
+          "defense"
+        ],
+        "soldier-gaming": [
+          "dice-set"
+        ]
+      },
+      "hpMethod": "average",
+      "hpRolls": [],
+      "equipmentMode": "package",
+      "equipment": {
+        "0": {
+          "option": 0,
+          "picks": []
+        },
+        "1": {
+          "option": 0,
+          "picks": [
+            "longsword"
+          ]
+        },
+        "2": {
+          "option": 0,
+          "picks": []
+        },
+        "3": {
+          "option": 1,
+          "picks": []
+        }
+      },
+      "startingGold": null,
+      "purchases": {},
+      "extraItems": {},
+      "details": {
+        "alignment": "Neutral Good",
+        "age": "",
+        "height": "",
+        "weight": "",
+        "eyes": "",
+        "hair": "",
+        "skin": "",
+        "appearance": "",
+        "backstory": "",
+        "traits": "",
+        "ideals": "",
+        "bonds": "",
+        "flaws": "",
+        "portrait": ""
+      },
+      "overrides": {},
+      "asi": {},
+      "feats": {},
+      "spells": {
+        "cantrips": [],
+        "known": [],
+        "prepared": []
+      },
+      "multiclass": [],
+      "mcSpells": {},
+      "play": {
+        "hp": null,
+        "temp": 0,
+        "hitDiceUsed": 0,
+        "slotsUsed": [],
+        "used": {},
+        "deathSaves": {
+          "success": 0,
+          "fail": 0
+        },
+        "inspiration": false,
+        "concentration": null
+      },
+      "createdAt": "2026-12-25T12:16:36.057Z",
+      "updatedAt": "2026-12-25T12:16:36.156Z",
+      "levelling": "xp"
+    }
+  ],
+  "homebrew": {
+    "version": 1,
+    "races": [],
+    "subclasses": [],
+    "backgrounds": [],
+    "feats": [
+      {
+        "id": "hb-lucky-break",
+        "name": "Lucky Break",
+        "summary": "",
+        "prereqText": "",
+        "prereqAbility": "",
+        "half": [],
+        "bonuses": {
+          "initiative": 0,
+          "speed": 0,
+          "hpPerLevel": 0,
+          "ac": 0,
+          "passivePerception": 0,
+          "saves": 0
+        },
+        "desc": "Reroll one die a day."
+      }
+    ],
+    "spells": [],
+    "items": []
+  }
+}

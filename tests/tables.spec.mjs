@@ -1045,7 +1045,7 @@ test("the player sees who asks and what joining allows, joins, and the map opens
   await a.msgs.getByRole("button", { name: "Join" }).click();
   await poll(() => atTable(a.h)).toBe(t.id);
   await poll(() => urls.length).toBe(1);
-  expect(urls[0]).toMatch(/^https:\/\/thekeithlim\.github\.io\/BMaps\/#room=DRAGON-1234&t=[0-9a-f]{32}$/);
+  expect(urls[0]).toMatch(/^https:\/\/thekeithlim\.github\.io\/dungeonbinder\/#room=DRAGON-1234&t=[0-9a-f]{32}$/);
   await expect(a.bar).toContainText("At table “<b>Friday</b>”");
   await expect(a.msgs).toHaveCount(0);
   // On every view, and after a reload.
@@ -1055,7 +1055,7 @@ test("the player sees who asks and what joining allows, joins, and the map opens
   // The map's preview copy, in a new room.
   await t.call("room", { p_room: "LICH-9", p_channel: "preview" });
   await wake(a.page);
-  await expect(a.bar.getByRole("link", { name: "Open the map" })).toHaveAttribute("href", "https://thekeithlim.github.io/BMaps/preview/#room=LICH-9");
+  await expect(a.bar.getByRole("link", { name: "Open the map" })).toHaveAttribute("href", "https://thekeithlim.github.io/dungeonbinder/preview/#room=LICH-9");
   a.page.once("dialog", (d) => d.accept());
   await a.bar.getByRole("button", { name: "Leave" }).click();
   await expect(a.bar).toHaveCount(0);
@@ -1148,8 +1148,11 @@ test("up to 24 hours late it applies by itself and says so; after that the playe
   await sit(t, a);
   const { max } = hpOf(a.h);
   const late = async (n, ago) => {
+    // Offline meanwhile, or the sheet could take it before it's made to look old.
+    a.page.context().cfOffline = true;
     const { id } = await t.hp(a.h, "damage", n);
     sql(`update cf_events set created_at = now() - interval '${ago}' where id = ${id}`);
+    a.page.context().cfOffline = false;
     await wake(a.page);
   };
   await late(3, "3 hours");
@@ -1651,7 +1654,7 @@ test("opening the map gives it a new ticket each time, which never goes to the d
   await poll(() => urls.length).toBe(1);
   await poll(hashes).toHaveLength(1);
   const link = a.bar.getByRole("link", { name: "Open the map" }),
-    plain = "https://thekeithlim.github.io/BMaps/#room=DRAGON-1234";
+    plain = "https://thekeithlim.github.io/dungeonbinder/#room=DRAGON-1234";
   // Each way of opening it: the address the link has when the browser follows it,
   // and a hash. The tab is checked for a click and for Enter. For a middle click
   // it isn't: in CI the browser can leave a tab in the background blank, also for
@@ -1670,7 +1673,7 @@ test("opening the map gives it a new ticket each time, which never goes to the d
   await poll(went).toHaveLength(3);
   await poll(hashes).toHaveLength(4);
   const all = [urls[0], ...(await went())],
-    ts = all.map((u) => u.match(/^https:\/\/thekeithlim\.github\.io\/BMaps\/#room=DRAGON-1234&t=([0-9a-f]{32})$/)?.[1]);
+    ts = all.map((u) => u.match(/^https:\/\/thekeithlim\.github\.io\/dungeonbinder\/#room=DRAGON-1234&t=([0-9a-f]{32})$/)?.[1]);
   expect(ts, all.join()).not.toContain(undefined);
   expect(new Set(ts).size).toBe(4);
   expect((await hashes()).sort()).toEqual(ts.map(hashOf).sort());
@@ -1703,7 +1706,7 @@ test("with the database from before this, there's no roll to answer, and Join an
   await t.init(a.h, "ask", "r1");
   await wake(a.page);
   await a.bar.getByRole("link", { name: "Open the map" }).click();
-  await poll(() => urls).toEqual(Array(2).fill("https://thekeithlim.github.io/BMaps/#room=DRAGON-1234"));
+  await poll(() => urls).toEqual(Array(2).fill("https://thekeithlim.github.io/dungeonbinder/#room=DRAGON-1234"));
   await expect(strip(a.page)).toHaveCount(0);
   await a.page.getByRole("button", { name: /Roll initiative/ }).click();
   await expect(a.page.locator(".roll-tray .cf-peek")).toContainText("Initiative");
