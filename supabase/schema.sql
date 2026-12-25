@@ -215,6 +215,25 @@ create table if not exists public.cf_table_members (
   joined_at timestamptz not null default now()
 );
 create index if not exists cf_table_members_table on public.cf_table_members (table_id, joined_at);
+-- The hero's initiative at its table: what the DM's map last said (init_state)
+-- for which roll (init_roll), and that roll's total. It goes with this row when
+-- the hero leaves, and counts for 12 hours after its last change.
+alter table public.cf_table_members add column if not exists init_roll text;
+alter table public.cf_table_members add column if not exists init_state text;
+alter table public.cf_table_members add column if not exists init_total integer;
+alter table public.cf_table_members add column if not exists init_die integer;
+alter table public.cf_table_members add column if not exists init_mode text;
+alter table public.cf_table_members add column if not exists init_by text;
+alter table public.cf_table_members add column if not exists init_at timestamptz;
+
+-- When a sheet opens the map, the map gets a random ticket in its address and
+-- the database a hash of it, so the map can tell which hero's player opened it.
+create table if not exists public.cf_table_tickets (
+  hero_id text not null references public.cf_table_members (hero_id) on delete cascade,
+  hash text not null,
+  created_at timestamptz not null default clock_timestamp(),
+  primary key (hero_id, hash)
+);
 
 -- Invites to a table: one row per hero (party_id when it was asked through its
 -- party), and one row per party asked (no hero_id), whose status comes from its
@@ -280,11 +299,12 @@ alter table public.cf_tables enable row level security;
 alter table public.cf_table_members enable row level security;
 alter table public.cf_table_invites enable row level security;
 alter table public.cf_table_blocks enable row level security;
+alter table public.cf_table_tickets enable row level security;
 alter table public.cf_party_asks enable row level security;
 alter table public.cf_party_out enable row level security;
 revoke all on public.cf_profiles, public.cf_heroes, public.cf_versions, public.cf_portraits,
   public.cf_rate, public.cf_parties, public.cf_party_members, public.cf_events, public.cf_invites,
-  public.cf_tables, public.cf_table_members, public.cf_table_invites, public.cf_table_blocks, public.cf_party_asks, public.cf_party_out
+  public.cf_tables, public.cf_table_members, public.cf_table_invites, public.cf_table_blocks, public.cf_table_tickets, public.cf_party_asks, public.cf_party_out
   from anon, authenticated, public;
 revoke all on sequence public.cf_versions_id_seq, public.cf_events_id_seq, public.cf_invites_id_seq,
   public.cf_table_invites_id_seq, public.cf_party_asks_id_seq from anon, authenticated, public;
@@ -1180,7 +1200,7 @@ end $$;
 -- the app can listen for nudges, and invites waiting for your answer.
 -- What comes from DM tables is under its own names, so that versions of the app
 -- that don't know about damage never see it: tables (where your heroes are),
--- table_invites, table_events (HP), table_conditions, asks (heroes wanting to join a party you run)
+-- table_invites, table_events (HP), table_conditions, table_initiative, asks (heroes wanting to join a party you run)
 -- and blocked (tables you take no invites from).
 create or replace function public.cf_inbox(p_profile uuid) returns json
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -1253,6 +1273,12 @@ begin
          and (e.status = 'pending' or e.applied_at < now() - interval '20 seconds')
        order by e.id
        limit 100) x), '[]'::json),
+    'table_initiative', coalesce((
+    select json_agg(json_build_object('hero', m.hero_id, 'roll_id', m.init_roll, 'state', m.init_state, 'total', m.init_total)
+                    order by m.hero_id)
+      from public.cf_table_members m
+      join public.cf_heroes h on h.id = m.hero_id and h.profile_id = p_profile and not h.deleted
+     where public.cf_init_live(m) and m.init_state <> 'off'), '[]'::json),
     'asks', coalesce((
     select json_agg(json_build_object('id', a.id, 'hero', a.hero_id,
              'hero_name', coalesce(nullif(btrim(h.data->>'name'), ''), 'An unnamed hero'), 'player', pr.name,
@@ -1428,6 +1454,19 @@ language sql stable security definer set search_path = public, pg_temp as $$
      and (status = 'pending' or (status = 'applied' and saved_at is null));
 $$;
 
+-- Whether a hero's initiative still counts (it may be hidden: "off"), and as the
+-- map and the sheet get it.
+create or replace function public.cf_init_live(m public.cf_table_members) returns boolean
+language sql stable as $$
+  select m.init_state is not null and m.init_at > now() - interval '12 hours';
+$$;
+
+create or replace function public.cf_init_json(m public.cf_table_members) returns json
+language sql immutable as $$
+  select json_build_object('hero', m.hero_id, 'roll_id', m.init_roll, 'state', m.init_state, 'total', m.init_total,
+                           'die', m.init_die, 'mode', m.init_mode, 'by', m.init_by);
+$$;
+
 -- The conditions a DM table can read and change, in the sheet's order.
 create or replace function public.cf_cond_ids() returns text[]
 language sql immutable as $$
@@ -1493,6 +1532,10 @@ begin
   return json_build_object('id', h.id, 'name', coalesce(nullif(btrim(h.data->>'name'), ''), 'An unnamed hero'),
     'portrait', case when pic like 'cfimg:%' then substr(pic, 7) end,
     'joined_at', (select joined_at from public.cf_table_members where hero_id = p_hero), 'updated_at', h.updated_at,
+    'tickets', coalesce((select json_agg(k.hash order by k.created_at desc) from public.cf_table_tickets k
+                          where k.hero_id = p_hero and k.created_at > now() - interval '10 minutes'), '[]'::json),
+    'initiative_bonus', public.cf_num(su->'initiative'),
+    'initiative', (select public.cf_init_json(m) from public.cf_table_members m where m.hero_id = p_hero and public.cf_init_live(m) and m.init_state <> 'off'),
     'hp', hp0, 'temp', tmp0, 'ward', wd0, 'max', mx, 'ac', public.cf_num(su->'ac'),
     'speed', public.cf_num(su->'speed'), 'darkvision', public.cf_num(su->'darkvision'),
     'conditions', to_json(cs0), 'exhaustion', least(greatest(coalesce(public.cf_num(pl->'exhaustion'), 0), 0), 6), 'concentration', sp0,
@@ -1998,6 +2041,108 @@ language sql security definer set search_path = public, pg_temp as $$
     p_event_key);
 $$;
 
+-- Initiative for heroes at the table. p_heroes: [{hero, roll_id, state, total?,
+-- force?}], at most 50; heroes that aren't at this table are skipped. state: ask
+-- (the player should roll), set (here's the total, or just: it's no longer their
+-- turn), next, turn, or off (hidden: read as no initiative and takes no roll, but
+-- the same roll_id brings its total back).
+-- A roll keeps the first total it gets, from here or from the sheet; only "set"
+-- with force replaces it. A new roll_id starts without one. Returns what is
+-- stored now for each hero.
+create or replace function public.cf_table_initiative(p_key text default null, p_heroes jsonb default null) returns json
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare t public.cf_tables := public.cf_table_of(p_key); r json; x jsonb; m public.cf_table_members; was public.cf_table_members;
+  st text; n int; res jsonb := '{}'; seen text[] := '{}'; told uuid[] := '{}'; pid uuid;
+begin
+  if t.id is null then return public.cf_err('cf:bad-table'); end if;
+  r := public.cf_table_tick(t.id, 'write');
+  if r is not null then return r; end if;
+  if jsonb_typeof(p_heroes) is distinct from 'array' then return public.cf_err('cf:bad-payload'); end if;
+  if jsonb_array_length(p_heroes) > 50 then return public.cf_err('cf:bad-payload'); end if;
+  for x in select e from jsonb_array_elements(p_heroes) e loop
+    if (jsonb_typeof(x) = 'object' and jsonb_typeof(x->'hero') = 'string'
+        and jsonb_typeof(x->'roll_id') = 'string' and x->>'roll_id' ~ '^[A-Za-z0-9_-]{1,40}$'
+        and x->>'state' in ('ask', 'set', 'next', 'turn', 'off')
+        and coalesce(jsonb_typeof(x->'force'), 'null') in ('boolean', 'null')
+        and case coalesce(jsonb_typeof(x->'total'), 'null')
+              when 'null' then x->'force' is distinct from 'true'::jsonb
+              when 'number' then (x->>'total')::numeric between -30 and 80 and (x->>'total')::numeric % 1 = 0
+              else false end) is not true then
+      return public.cf_err('cf:bad-payload');
+    end if;
+  end loop;
+  -- One at a time for each hero, always in the same order.
+  perform 1 from public.cf_table_members where table_id = t.id
+     and hero_id in (select e->>'hero' from jsonb_array_elements(p_heroes) e) order by hero_id for no key update;
+  for x in select e from jsonb_array_elements(p_heroes) with ordinality as j(e, i) order by i loop
+    select * into m from public.cf_table_members where hero_id = x->>'hero' and table_id = t.id;
+    continue when not found;
+    was := m; st := x->>'state'; n := (x->>'total')::numeric::int;
+    if m.init_roll is distinct from x->>'roll_id' or not public.cf_init_live(m) then
+      m.init_total := null; m.init_die := null; m.init_mode := null; m.init_by := null;
+    end if;
+    m.init_roll := x->>'roll_id'; m.init_state := st;
+    if n is not null and (m.init_total is null or (st = 'set' and x->'force' = 'true'::jsonb)) then
+      m.init_total := n; m.init_die := null; m.init_mode := null; m.init_by := 'dm';
+    end if;
+    update public.cf_table_members set init_roll = m.init_roll, init_state = m.init_state, init_total = m.init_total,
+           init_die = m.init_die, init_mode = m.init_mode, init_by = m.init_by, init_at = now()
+     where hero_id = m.hero_id;
+    -- Tell the player's devices, once each, if there's something new to show.
+    if (was.init_roll, was.init_state, was.init_total) is distinct from (m.init_roll, m.init_state, m.init_total) then
+      select profile_id into pid from public.cf_heroes where id = m.hero_id;
+      if pid <> all(told) then told := told || pid; end if;
+    end if;
+    if m.hero_id <> all(seen) then seen := seen || m.hero_id; end if;
+    res := res || jsonb_build_object(m.hero_id, public.cf_init_json(m));
+  end loop;
+  foreach pid in array told loop perform public.cf_nudge_profile(pid); end loop;
+  return json_build_object('heroes', coalesce((select json_agg(res->h order by i) from unnest(seen) with ordinality as u(h, i)), '[]'::json));
+end $$;
+
+-- The player's own roll, answering the map: the die kept, the total and normal,
+-- adv or dis. Refused (cf:no-roll) unless p_roll_id is the hero's current roll.
+-- If that already has a total, it stays. Returns what is stored.
+create or replace function public.cf_table_roll(p_profile uuid, p_hero text, p_roll_id text, p_die integer, p_total integer,
+                                                p_mode text) returns json
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare m public.cf_table_members;
+begin
+  perform public.cf_own_hero(p_profile, p_hero);
+  perform public.cf_tick(p_profile);
+  if (p_die between 1 and 20 and p_total between -30 and 80 and p_mode in ('normal', 'adv', 'dis')) is not true then
+    raise exception 'cf:bad-payload' using errcode = 'P0001';
+  end if;
+  select * into m from public.cf_table_members where hero_id = p_hero for no key update;
+  if not found or not public.cf_init_live(m) or m.init_state = 'off' or m.init_roll is distinct from p_roll_id then
+    raise exception 'cf:no-roll' using errcode = 'P0001';
+  end if;
+  if m.init_total is null then
+    update public.cf_table_members set init_total = p_total, init_die = p_die, init_mode = p_mode, init_by = 'sheet', init_at = now()
+     where hero_id = p_hero returning * into m;
+    perform public.cf_nudge_profile(p_profile);
+  end if;
+  return public.cf_init_json(m);
+end $$;
+
+-- Note that this hero's player is opening the map: p_hash is the lowercase hex
+-- SHA-256 of "cf-ticket:" and the ticket in the map's address. The newest 5 count,
+-- for 10 minutes. False if the hero is at no table.
+create or replace function public.cf_table_ticket(p_profile uuid, p_hero text, p_hash text) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  perform public.cf_own_hero(p_profile, p_hero);
+  perform public.cf_tick(p_profile);
+  if coalesce(p_hash, '') !~ '^[0-9a-f]{64}$' then raise exception 'cf:bad-payload' using errcode = 'P0001'; end if;
+  perform 1 from public.cf_table_members where hero_id = p_hero for no key update;
+  if not found then return false; end if;
+  insert into public.cf_table_tickets (hero_id, hash) values (p_hero, p_hash) on conflict do nothing;
+  delete from public.cf_table_tickets where hero_id = p_hero
+     and (created_at < now() - interval '10 minutes'
+          or hash not in (select hash from public.cf_table_tickets where hero_id = p_hero order by created_at desc limit 5));
+  return true;
+end $$;
+
 -- Maintenance: run by the database (scheduled below), never by the website --
 
 -- Removes profiles deleted over 30 days ago (with their characters). Keeps
@@ -2023,6 +2168,7 @@ begin
   delete from public.cf_invites where status <> 'pending' and created_at < now() - interval '7 days';
   delete from public.cf_table_invites where status <> 'pending' and created_at < now() - interval '7 days';
   delete from public.cf_tables where read_at < now() - interval '30 days';
+  delete from public.cf_table_tickets where created_at < now() - interval '10 minutes';
   -- Not an item that hasn't got back to its sender yet (it would be lost),
   -- unless no device of theirs has picked it up in 180 days.
   delete from public.cf_events where created_at < now() - interval '30 days'
@@ -2047,6 +2193,7 @@ revoke execute on function public.cf_tick(uuid, text), public.cf_nudge(text), pu
   public.cf_expire(), public.cf_table_expire(uuid), public.cf_invites_waiting(text), public.cf_table_drop(text, boolean),
   public.cf_err(text), public.cf_num(jsonb), public.cf_table_of(text), public.cf_table_newkey(), public.cf_table_tick(uuid, text),
   public.cf_hp_waiting(text), public.cf_cond_ids(), public.cf_cond_waiting(text),
+  public.cf_init_live(public.cf_table_members), public.cf_init_json(public.cf_table_members),
   public.cf_table_event(text, text, text, jsonb, boolean, text), public.cf_table_hero(text), public.cf_table_json(uuid), public.cf_table_room_ok(text, text),
   public.cf_table_seat(uuid, text, boolean, boolean), public.cf_table_adopt(uuid, uuid, boolean), public.cf_table_ask(uuid, text, uuid)
   from public, anon, authenticated;
@@ -2072,7 +2219,8 @@ grant execute on function
   public.cf_table_room(text, text, text), public.cf_table_close_room(text),
   public.cf_table_invite(text, text, text, jsonb, jsonb), public.cf_table_remove(text, text), public.cf_table_party(text, text),
   public.cf_table_portraits(text, jsonb), public.cf_table_hp(text, text, text, jsonb, text),
-  public.cf_table_condition(text, text, text, jsonb, text, text),
+  public.cf_table_condition(text, text, text, jsonb, text, text), public.cf_table_initiative(text, jsonb),
+  public.cf_table_roll(uuid, text, text, integer, integer, text), public.cf_table_ticket(uuid, text, text),
   public.cf_table_answer(uuid, bigint, boolean, boolean, boolean), public.cf_table_leave(uuid, text),
   public.cf_table_block(uuid, uuid, boolean), public.cf_table_start_party(uuid, text, text), public.cf_party_approve(uuid, bigint, boolean)
   to anon, authenticated;
