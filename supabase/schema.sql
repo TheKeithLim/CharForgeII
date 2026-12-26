@@ -1213,8 +1213,8 @@ end $$;
 -- the app can listen for nudges, and invites waiting for your answer.
 -- What comes from DM tables is under its own names, so that versions of the app
 -- that don't know about damage never see it: tables (where your heroes are),
--- table_invites, table_events (HP), table_undos (HP changes taken back), table_conditions, table_initiative, asks (heroes wanting to join a party you run)
--- and blocked (tables you take no invites from).
+-- table_invites, table_events (HP), table_undos (HP changes taken back), table_conditions, table_initiative,
+-- taken (changes a device has just applied), asks (heroes wanting to join a party you run) and blocked (tables you take no invites from).
 create or replace function public.cf_inbox(p_profile uuid) returns json
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
@@ -1288,6 +1288,22 @@ begin
          and (e.settled_at is null or e.settled_at < now() - interval '20 seconds')
        order by e.id
        limit 100) x), '[]'::json),
+    -- Changes a device has just applied that another may not have in its copy of the
+    -- hero yet: in no save for up to 20 seconds, or saved in the last minute. A device
+    -- without one leaves the hero's later changes until it has it, so that they apply
+    -- in the order they were sent. One that a newer change replaced (cf_save) is in no
+    -- copy, so there's nothing to wait for. condition: a newer change to the same one
+    -- doesn't wait either, as the last one counts.
+    'taken', coalesce((
+    select json_agg(json_build_object('id', e.id, 'hero', e.to_hero, 'condition', nullif(e.payload->>'condition', 'concentrating'))
+                    order by e.id)
+      from public.cf_heroes h
+      join public.cf_events e on e.to_hero = h.id and e.status = 'applied'
+     where h.profile_id = p_profile and not h.deleted
+       and e.kind in ('damage', 'heal', 'temp_hp', 'condition')
+       and case when e.saved_at is null then e.applied_at >= now() - interval '20 seconds'
+                when e.saved_at > now() - interval '1 minute' then coalesce(h.data->'play'->'cfApplied' ? e.id::text, false)
+                else false end), '[]'::json),
     -- The same as table_events for conditions, which are dropped after 24 hours.
     'table_conditions', coalesce((
     select json_agg(x order by x.id) from (

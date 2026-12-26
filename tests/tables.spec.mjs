@@ -1163,6 +1163,38 @@ test("undo at the same moment as a claim, a save, another undo or leaving: one s
   expect(["undone", "declined"]).toContain(evOf(id).status);
 });
 
+test("a profile's devices see which changes another one has just taken, until a minute after the save", async () => {
+  const t = await dm(),
+    a = await prof("oa", "Bors"),
+    b = await prof("ob", "Bren");
+  await sit(t, a);
+  const taken = async (p) => (await inbox(p)).taken,
+    d = (await t.hp(a.h, "damage", 5)).id,
+    c = (await t.cond(a.h, "prone", true)).id;
+  expect(await taken(a)).toEqual([]);
+  await claim(a, d);
+  await claim(a, c);
+  expect(await taken(a)).toEqual([{ id: d, hero: a.h, condition: null }, { id: c, hero: a.h, condition: "prone" }]);
+  expect(await taken(b)).toEqual([]);
+  // Not saved after 20 seconds: any device may apply it, as before.
+  sql(`update cf_events set applied_at = now() - interval '30 seconds' where id = ${d}`);
+  expect((await taken(a)).map((x) => x.id)).toEqual([c]);
+  expect((await inbox(a)).table_events.map((x) => x.id)).toEqual([d]);
+  await save(a, a.h, { cfApplied: { [d]: { k: "damage" }, [c]: { k: "condition" } } });
+  expect((await taken(a)).map((x) => x.id)).toEqual([d, c]);
+  sql(`update cf_events set saved_at = now() - interval '2 minutes' where id = ${d}`);
+  expect((await taken(a)).map((x) => x.id)).toEqual([c]);
+  // Replaced by a newer change to the same condition before a save had it: no copy
+  // will ever have it, so nothing waits for it.
+  const on = (await t.cond(a.h, "stunned", true)).id,
+    off = (await t.cond(a.h, "stunned", false)).id;
+  await claim(a, on);
+  await claim(a, off);
+  await save(a, a.h, { cfApplied: { [off]: { k: "condition" } } });
+  expect(sql(`select saved_at is not null from cf_events where id = ${on}`)).toBe("t");
+  expect((await taken(a)).map((x) => x.id)).toEqual([off]);
+});
+
 // ---- On the sheet ----
 
 async function heroOn(browser, base, heroName, opts = PC) {
@@ -1365,7 +1397,9 @@ async function fight(browser, base, opts) {
       return r;
     },
     // Change the hero as another device would, and wait for this one to have it.
+    // The mark is new each time: the values can be the ones it already had.
     set: async (play) => {
+      play = { ...play, mark: tag() };
       await save(a, a.h, play);
       await wake(a.page);
       await poll(async () => {
@@ -1454,16 +1488,19 @@ test("a heal and then a hit to 0 HP, both taken back in either order", async ({ 
   }
 });
 
-test("temporary HP come back whichever hit is taken back first, but never on top of newer ones", async ({ browser }) => {
-  const { a, hit, back, set } = await fight(browser, "ur");
-  for (const first of [0, 1]) {
+for (const [first, name] of [[0, "first"], [1, "second"]])
+  test(`temporary HP come back when the ${name} of two hits is taken back first`, async ({ browser }) => {
+    const { a, hit, back, set } = await fight(browser, "ur");
     await set({ hp: null, temp: 6 });
     const both = [await hit(2), await hit(3)];
     expect(saved(a.h).temp).toBe(1);
     await back(both[first]);
     await back(both[1 - first]);
     expect(saved(a.h).temp).toBe(6);
-  }
+  });
+
+test("temporary HP taken back never go on top of newer ones", async ({ browser }) => {
+  const { a, hit, back, set } = await fight(browser, "uv");
   await set({ hp: null, temp: 5 });
   const x = await hit(5);
   await set({ temp: 8 });
@@ -1630,7 +1667,7 @@ test("before the database is updated, the sheet shows nothing about tables and h
     b = await prof("bi", "Aria"),
     p = await start(b);
   await a.page.route(`${CLOUD}/rest/v1/rpc/cf_inbox`, async (r) => {
-    const { tables, table_invites, table_events, table_conditions, table_initiative, table_undos, asks, blocked, ...old } = await (await r.fetch({ url: `${PGRST}/rpc/cf_inbox` })).json();
+    const { tables, table_invites, table_events, table_conditions, table_initiative, table_undos, taken, asks, blocked, ...old } = await (await r.fetch({ url: `${PGRST}/rpc/cf_inbox` })).json();
     return r.fulfill({ json: old });
   });
   await joinParty(b.id, p.id, a.id, a.h);
@@ -1844,6 +1881,105 @@ test("damage and a condition sent together both apply", async ({ browser }) => {
   expect(hpOf(a.h).hp).toBe(hp); // the heal may come first, at full HP
   expect([max - 3, max - 5]).toContain(hp);
   expect(condsOf(a.h).sort()).toEqual(["poisoned", "prone"]);
+});
+
+// One device takes the hit and is then slow, or gone; the other hears of the heal
+// that follows. At full HP the order matters: the heal has to come second.
+for (const how of ["slow", "gone"])
+  test(`a hit and then a heal apply in that order when the device that took the hit is ${how}`, async ({ browser }) => {
+    const { t, a, max } = await fight(browser, "io"),
+      two = await second(browser, a);
+    let d;
+    await a.page.route("**/rpc/cf_*", async (r) => {
+      const { p_event } = r.request().postDataJSON() || {};
+      if (!d || p_event === d) return r.fallback();
+      if (how === "gone" && sql(`select status from cf_events where id = ${d}`) === "applied") return r.abort();
+      if (p_event) await new Promise((ok) => setTimeout(ok, 3000));
+      return r.fallback();
+    });
+    // Not both at once: the first device has to be the one with the hit.
+    two.context().cfOffline = true;
+    d = (await t.hp(a.h, "damage", 5)).id;
+    const h = (await t.hp(a.h, "heal", 2)).id;
+    await wake(a.page);
+    await poll(() => evOf(d).status).toBe("applied");
+    two.context().cfOffline = false;
+    await wake(two);
+    if (how === "gone") {
+      await two.waitForTimeout(1500);
+      expect(evOf(h).status).toBe("pending"); // waits for the hit
+      sql(`update cf_events set applied_at = now() - interval '1 minute' where id = ${d}`);
+    }
+    await poll(async () => (await wake(two), (await t.read()).waiting.length)).toBe(0);
+    expect(hpOf(a.h).hp).toBe(max - 3);
+    await poll(async () => (await storage(two, CHARS)).find((c) => c.id === a.h).play.hp).toBe(max - 3);
+    await expect(two.getByText("changed on another device at the same time")).toHaveCount(0);
+  });
+
+test("a hit and a heal apply in order when two devices hear of both at the same moment", async ({ browser }) => {
+  const { t, a, max } = await fight(browser, "iq"),
+    two = await second(browser, a);
+  // Both hold the same list before either takes anything.
+  let n = 0;
+  const both = async (r) => {
+    if (!sent) return r.fallback();
+    const res = await r.fetch({ url: `${PGRST}/rpc/cf_inbox` }),
+      body = await res.json();
+    if (body.table_events?.length === 2) {
+      n++;
+      await poll(() => n, 10_000).toBeGreaterThan(1);
+    }
+    return r.fulfill({ response: res, json: body });
+  };
+  let sent = false;
+  for (const p of [a.page, two]) await p.route("**/rpc/cf_inbox", both);
+  // The one that gets the hit is slow to go on.
+  let d;
+  await a.page.route("**/rpc/cf_resolve", async (r) => {
+    if (r.request().postDataJSON().p_event !== d) await new Promise((ok) => setTimeout(ok, 3000));
+    return r.fallback();
+  });
+  await two.route("**/rpc/cf_resolve", async (r) => {
+    if (r.request().postDataJSON().p_event === d) await poll(() => evOf(d).status).toBe("applied");
+    return r.fallback();
+  });
+  for (const p of [a.page, two]) p.context().cfOffline = true;
+  d = (await t.hp(a.h, "damage", 5)).id;
+  await t.hp(a.h, "heal", 2);
+  sent = true;
+  for (const p of [a.page, two]) p.context().cfOffline = false;
+  await Promise.all([wake(a.page), wake(two)]);
+  await poll(async () => (await wake(two), (await t.read()).waiting.length)).toBe(0);
+  expect(n).toBeGreaterThan(1);
+  expect(hpOf(a.h).hp).toBe(max - 3);
+});
+
+test("a party heal waits for a hit another device has just taken, and an older database changes nothing", async ({ browser }) => {
+  const { t, a, max } = await fight(browser, "ir"),
+    b = await prof("is", "Bren"),
+    p = await start(b);
+  await joinParty(b.id, p.id, a.id, a.h);
+  const heal = (amount) => rpc("cf_send", { p_profile: b.id, p_from: b.h, p_to: a.h, p_kind: "heal", p_payload: { amount }, p_key: `pl_${tag()}${tag()}` });
+  a.page.context().cfOffline = true;
+  const d = (await t.hp(a.h, "damage", 5)).id;
+  const h = (await heal(2)).body.id;
+  // Another device takes the hit and closes before saving.
+  await claim(a, d);
+  a.page.context().cfOffline = false;
+  await wake(a.page);
+  await a.page.waitForTimeout(1500);
+  expect(evOf(h).status).toBe("pending");
+  sql(`update cf_events set applied_at = now() - interval '1 minute' where id = ${d}`);
+  await poll(async () => (await wake(a.page), evOf(h).saved_at)).not.toBeNull();
+  expect(hpOf(a.h).hp).toBe(max - 3);
+  // Without the list, changes apply at once, as before.
+  await a.page.route("**/rpc/cf_inbox", async (r) => {
+    const { taken, ...old } = await (await r.fetch({ url: `${PGRST}/rpc/cf_inbox` })).json();
+    return r.fulfill({ json: old });
+  });
+  await t.hp(a.h, "damage", 4);
+  await heal(1);
+  await poll(async () => (await wake(a.page), hpOf(a.h).hp)).toBe(max - 6);
 });
 
 test("the DM ending concentration does what End it does, on other heroes too, but not to a newer spell", async ({ browser }) => {
