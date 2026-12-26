@@ -54,8 +54,14 @@ async function party(a, ...others) {
   await a.page.waitForTimeout(1000);
   return p;
 }
-// Set a hero's HP on its own device (as taking damage would).
+// Set a hero's HP on its own device (as taking damage would), once that has the answer
+// to its last save: the reload would cut it off, and the edit then loses to that save.
 async function setHp(x, hp) {
+  await poll(async () => {
+    const st = JSON.parse(await x.page.evaluate(() => localStorage.getItem("cfp.cloud.v2")));
+    const [rev, was] = JSON.parse(sql(`select json_build_array(rev, data->'play'->'hp') from cf_heroes where id = '${x.id}'`));
+    return st.rev[x.id] === rev && ((await hpOf(x)) ?? null) === was;
+  }).toBe(true);
   await x.page.evaluate(
     ([k, id, hp]) => {
       const cs = JSON.parse(localStorage.getItem(k));
@@ -125,7 +131,7 @@ const cmd = async (page, text) => {
 };
 const hpOf = async (x) => {
   const c = await hero(x.page, x.id);
-  return c.play.hp;
+  return c?.play.hp; // a device just opened may not have the hero yet
 };
 const events = (to) => JSON.parse(sql(`select coalesce(json_agg(json_build_object('kind', kind, 'status', status, 'settled', settled_at is not null) order by id), '[]') from cf_events where to_hero = '${to}' and kind in ('heal','temp_hp','give')`));
 
