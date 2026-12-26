@@ -35508,6 +35508,12 @@ function fw(n, o, u = ia()) {
       used: {},
       portent: [],
       ward: null,
+      // HP is full whatever came before: taking back an earlier hit or heal changes nothing now.
+      ...(n.cfApplied && {
+        cfApplied: Object.fromEntries(
+          Object.entries(n.cfApplied).map(([k, r]) => [k, r?.k === "damage" ? { ...r, h: 0, t: 0, w: 0 } : r?.k === "heal" ? { ...r, g: 0 } : r]),
+        ),
+      }),
       deathSaves: { success: 0, fail: 0 },
       concentration: null,
       exhaustion: Math.max(0, ex - 1),
@@ -41242,12 +41248,19 @@ const cfCloud = (() => {
     const play = c.play,
       mx = maxOf(c),
       amt = Math.max(0, Math.floor(Number(ev.payload?.amount) || 0));
+    // What it really did: HP (h), temporary HP (t, of t0) and Arcane Ward (w) lost, or
+    // HP gained (g), and what taking it back leaves as it is (x).
     const rec = { k: ev.kind, at: Date.now() };
     let np, msg;
     if (ev.kind === "damage") {
       // The same as typing it and pressing Damage.
       const r = Ry({ ...play, temp: play.temp || 0 }, amt, mx);
       ((np = r.play), (msg = r.message));
+      rec.h = Kn(play, mx) - Kn(np, mx);
+      const t = (play.temp || 0) - (np.temp || 0),
+        w = (play.ward || 0) - (np.ward || 0);
+      t > 0 && ((rec.t = t), (rec.t0 = play.temp));
+      w > 0 && (rec.w = w);
     } else if (ev.kind === "heal") {
       const before = Kn(play, mx);
       np = jv(play, amt, mx).play;
@@ -41255,10 +41268,56 @@ const cfCloud = (() => {
     } else {
       ((rec.t0 = play.temp || 0), (np = uw(play, amt).play), (rec.t1 = np.temp || 0));
     }
-    const ap = { ...(play.cfApplied || {}), [ev.id]: rec };
-    const keys = Object.keys(ap);
-    keys.length > 100 && keys.slice(0, keys.length - 100).forEach((k) => delete ap[k]);
-    return { c: { ...c, play: { ...np, cfApplied: ap } }, rec, msg };
+    if (ev.kind !== "temp_hp") {
+      const x = [];
+      play.concentration && !np.concentration && x.push("concentration");
+      ["success", "fail"].some((k) => (play.deathSaves?.[k] || 0) !== (np.deathSaves?.[k] || 0)) && x.push("death-saves");
+      x.length && (rec.x = x);
+    }
+    return { c: { ...c, play: { ...np, cfApplied: keepRecs({ ...(play.cfApplied || {}), [ev.id]: rec }, ev.id) } }, rec, msg };
+  }
+  // The newest 100 records, and any from the last 25 hours: the DM can take a change
+  // back for 24. Never more than 400, and always this one: it has to be in the next save.
+  function keepRecs(ap, id) {
+    const ks = Object.keys(ap).filter((k) => k !== String(id)),
+      old = Date.now() - 25 * 36e5;
+    ks.slice(0, -99).forEach((k, i) => (i < ks.length - 399 || !(ap[k]?.at > old)) && delete ap[k]);
+    return ap;
+  }
+  // The DM took back damage or healing: reverse what it did to this copy of the hero,
+  // at most once. The difference is added to the HP it has now, so changes since
+  // then stay. The record stays too, marked (u): the save then shows it's done.
+  function takeBack(c, ev) {
+    const play = c.play,
+      rec = play.cfApplied?.[ev.id];
+    if (!rec || rec.u) return c;
+    const mx = maxOf(c),
+      hit = rec.k === "damage",
+      hp = Kn(play, mx),
+      // A version of the app from before this noted only that it applied it.
+      n = (hit ? rec.h : rec.g) ?? Math.max(0, Math.floor(Number(ev.payload?.amount) || 0)),
+      v = hit ? Math.min(mx, hp + n) : Math.max(0, hp - n),
+      ap = { ...play.cfApplied, [ev.id]: { ...rec, u: Date.now() } },
+      np = { ...play, hp: v >= mx ? null : v, cfApplied: ap };
+    // What didn't fit (already at full HP, or at 0): a later change of the other kind
+    // had made up for it, and did that much less.
+    let over = n - Math.abs(v - hp);
+    for (const k of Object.keys(ap)) {
+      const r = ap[k];
+      if (!(Number(k) > ev.id) || !r || r.u) continue;
+      const f = hit ? "g" : "h";
+      if (over > 0 && r.k === (hit ? "heal" : "damage") && r[f] > 0) {
+        const d = Math.min(over, r[f]);
+        ((over -= d), (ap[k] = { ...r, [f]: r[f] - d }));
+      } else if (hit && rec.t && r.k === "damage" && r.t) ap[k] = { ...r, t0: r.t0 + rec.t };
+    }
+    if (hit) {
+      // Temporary HP don't add up, so never more than before the hit.
+      const t = play.temp || 0;
+      rec.t && (np.temp = Math.max(t, Math.min(t + rec.t, rec.t0)));
+      if (rec.w && play.ward != null) np.ward = Math.max(play.ward, Math.min(play.ward + rec.w, hl(c).ward?.max ?? play.ward));
+    }
+    return { ...c, play: np };
   }
   // Set or clear a condition, or end concentration, for the DM. The last change
   // counts, so one that arrives after a newer one for the same condition is only
@@ -41277,12 +41336,7 @@ const cfCloud = (() => {
       if (typeof s === "string" && [...s].slice(0, 120).join("") === spell) ((np = { ...play, concentration: null }), (msg = `Concentration on ${s} ended`));
     } else if (name && !Object.entries(play.cfApplied || {}).some(([k, r]) => r?.k === "condition" && r.c === id && Number(k) > ev.id) && had.includes(id) !== !!on)
       ((np = { ...play, conditions: on ? [...had, id] : had.filter((x) => x !== id) }), (msg = on ? name : `${name} ended`));
-    const ap = { ...(play.cfApplied || {}), [ev.id]: { k: "condition", c: id, at: Date.now() } };
-    // Keep the newest 100, and always this one: it has to be in the next save.
-    Object.keys(ap)
-      .filter((k) => k !== String(ev.id))
-      .slice(0, -99)
-      .forEach((k) => delete ap[k]);
+    const ap = keepRecs({ ...(play.cfApplied || {}), [ev.id]: { k: "condition", c: id, at: Date.now() } }, ev.id);
     return { c: { ...c, play: { ...np, cfApplied: ap } }, msg };
   }
   function reverseHP(c, evId) {
@@ -41313,9 +41367,7 @@ const cfCloud = (() => {
     const p = c.play || {};
     // Aid: the maximum goes up (from effects), and current HP with it.
     const np = { ...p, effects: [...cfFx(c), fx], ...(fx.hp && p.hp != null ? { hp: p.hp + fx.hp } : {}) };
-    const ap = { ...(p.cfApplied || {}), [ev.id]: { k: "buff", ref, at: Date.now() } };
-    const keys = Object.keys(ap);
-    keys.length > 100 && keys.slice(0, keys.length - 100).forEach((k) => delete ap[k]);
+    const ap = keepRecs({ ...(p.cfApplied || {}), [ev.id]: { k: "buff", ref, at: Date.now() } }, ev.id);
     return { ...c, play: { ...np, cfApplied: ap } };
   }
   // A buff ended by the other side: the effect comes off (target), or the
@@ -41465,6 +41517,26 @@ const cfCloud = (() => {
     ((incoming = inc), (late = old));
     fxSync(res?.fx);
     hpSync([...(res?.hp || []), ...tev.filter((e) => e.status === "applied")].sort((a, b) => a.id - b.id));
+    // Taken back by the DM. As for a party heal, only a copy with the record of applying
+    // it has anything to reverse, and one device claims that; if no save has it 20 seconds
+    // later (settled), any device with such a copy does it.
+    for (const ev of res?.table_undos || []) {
+      const rec = heroOf(ev.to_hero)?.play?.cfApplied?.[ev.id];
+      if (!rec || rec.u || (!ev.settled && !(await claim(ev.id, "settle")).ok)) continue;
+      let c;
+      mut(ev.to_hero, (h) => (c = takeBack(h, ev)));
+      const d = c?.play.deathSaves;
+      toast({
+        ev: ev.id,
+        hero: ev.to_hero,
+        msg:
+          `The DM took back ${ev.payload?.amount ?? "?"} ${ev.kind === "heal" ? "healing" : "damage"} to ${ev.to_name}.${c ? ` HP is now ${Kn(c.play, maxOf(c))}.` : ""}` +
+          (rec.x?.includes("concentration") ? " Concentration that ended with it stays ended." : "") +
+          (d?.success || d?.fail || rec.x?.includes("death-saves") ? " Death saves stay as they are: check the marks with your DM." : ""),
+        ttl: 6e4,
+      });
+      nudgeHero(ev.to_hero);
+    }
     emit();
   }
   // Send a hero's kept initiative roll. The map may have a total already; what
@@ -42005,9 +42077,12 @@ const cfWaited = (t) => {
 const cfSentAgo = (ev) => (Date.now() - new Date(ev.created_at).getTime() > 12e4 ? `, sent ${cfWaited(ev.created_at)} ago` : "");
 const cfTableLine = (ev) =>
   `DM: ${ev.payload?.amount ?? "?"} ${ev.kind === "heal" ? "healing" : "damage"} to ${ev.to_name}` + cfSentAgo(ev);
-// The DM's map. Only ever this address, with a room code that looks like one.
+// The DM's map is next to this app on the same site. A copy that isn't on GitHub Pages
+// (on this computer, a preview) uses the live one. Only ever with a room code that looks like one.
+const cfMapHome = () =>
+  (location.protocol === "https:" && /^[a-z0-9-]+\.github\.io$/.test(location.host) ? location.origin : "https://thekeithlim.github.io") + "/dungeonbinder/";
 const cfMapUrl = (room, channel) =>
-  /^[A-Z0-9-]{1,24}$/.test(room || "") ? `https://thekeithlim.github.io/dungeonbinder/${channel === "preview" ? "preview/" : ""}#room=${room}` : null;
+  /^[A-Z0-9-]{1,24}$/.test(room || "") ? `${cfMapHome()}${channel === "preview" ? "preview/" : ""}#room=${room}` : null;
 const cfHistOpen = (id, name) => window.dispatchEvent(new CustomEvent("cf-hist-open", { detail: { id, name } }));
 // Home page line: which profile this device uses, or an invitation to pick one.
 // Header button: the profile this device uses, always in view.
@@ -42880,9 +42955,12 @@ function bj({
           }),
         }),
       n.length > 0 && l.jsx(CfStarters, { onPick: st }),
-      l.jsx("p", {
+      l.jsxs("p", {
         className: "cf-ver muted tiny",
-        children: "Herobinder v1.22",
+        children: [
+          "Herobinder v1.23 · part of ",
+          l.jsx("a", { href: "https://guildbinder.github.io/", target: "_blank", rel: "noopener", children: "Guildbinder" }),
+        ],
       }),
     ],
   });

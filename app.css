@@ -6512,6 +6512,9 @@ html[data-theme="light"] body:has(.sheet) {
   margin: 2.5rem 0 1rem;
   opacity: 0.8;
 }
+.cf-ver a {
+  color: inherit;
+}
 .opt-card.has-ic {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
