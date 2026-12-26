@@ -40849,20 +40849,22 @@ const cfRt = (() => {
     };
     ws.onerror = () => {};
   }
-  const topic = (pid) => "realtime:cf-party-" + pid;
+  const topic = (pid) => "realtime:cf-party-" + pid,
+    mine = (own) => "realtime:cf-user-" + own;
   return {
     // The parties to listen to (ids), where to send nudges, and this profile's
-    // own channel, which the database nudges when an invite arrives or is answered.
+    // own channel, which the database nudges when something arrives for it, and its
+    // devices when they save.
     set(c, ids, f, own) {
       ((cfg = c), (onNudge = f));
       const next = new Set((c ? ids : []).map(topic));
-      c && own && next.add("realtime:cf-user-" + own);
+      c && own && next.add(mine(own));
       for (const t of [...want]) next.has(t) || (want.delete(t), joined.has(t) && (send(t, "phx_leave", {}), joined.delete(t)));
       for (const t of next) want.has(t) || (want.add(t), ws?.readyState === 1 && join(t));
       want.size ? open() : ws && (ws.onclose = null, ws.close(), (ws = null), clearInterval(hb));
     },
-    nudge(pid) {
-      const t = topic(pid);
+    nudge(pid, own) {
+      const t = own ? mine(own) : topic(pid);
       joined.has(t) ? bcast(t) : owed.set(t, Date.now());
     },
     live: () => ws?.readyState === 1,
@@ -41120,7 +41122,7 @@ const cfCloud = (() => {
         (put((xs) => xs.map((x) => (x.id === c.id ? { ...x, id: n } : x))), skip.add(c.id), kick(300));
         continue;
       }
-      if (r.ok) ((st.rev[c.id] = r.rev), (st.sent[c.id] = k), delete st.snap[c.id], delete st.dead[c.id], nudgeHero(c.id));
+      if (r.ok) ((st.rev[c.id] = r.rev), (st.sent[c.id] = k), delete st.snap[c.id], delete st.dead[c.id], nudgeHero(c.id), partyOfHero(c.id) || st.parties?.length || nudgeOwn());
       else if (r.conflict)
         (await applyRemote([{ id: c.id, rev: r.rev, data: r.data, deleted: r.deleted }], !0), skip.add(c.id));
       save();
@@ -41128,7 +41130,7 @@ const cfCloud = (() => {
     for (const id of Object.keys(st.rev)) {
       if (ids.has(id) || st.dead[id] || skip.has(id)) continue;
       const r = await api("cf_save", { p_profile: me(), p_id: id, p_base_rev: st.rev[id], p_deleted: !0 });
-      if (r.ok) ((st.rev[id] = r.rev), (st.dead[id] = 1), delete st.sent[id], delete st.ph[id]);
+      if (r.ok) ((st.rev[id] = r.rev), (st.dead[id] = 1), delete st.sent[id], delete st.ph[id], nudgeOwn());
       else if (r.conflict) {
         st.sent[id] = "";
         (await applyRemote([{ id, rev: r.rev, data: r.data, deleted: r.deleted }], !0),
@@ -41234,6 +41236,9 @@ const cfCloud = (() => {
     const pid = partyOfHero(h);
     for (const x of new Set([pid, ...(st.parties || [])])) x && cfRt.nudge(x);
   };
+  // Tell this profile's other devices that a save is there to fetch, unless a party's
+  // channel has told them already. Only after a save: before it they'd fetch the old copy.
+  const nudgeOwn = () => st.topic && cfRt.nudge(null, st.topic);
   const toast = (t) => {
     const x = { id: "t" + Date.now() + Math.random(), at: Date.now(), ...t };
     ((toasts = [...toasts.filter((y) => (!t.ev || y.ev !== t.ev) && (!t.about || y.about !== t.about)), x].slice(-6)), emit());
@@ -42984,7 +42989,7 @@ function bj({
       l.jsxs("p", {
         className: "cf-ver muted tiny",
         children: [
-          "Herobinder v1.24 · part of ",
+          "Herobinder v1.25 · part of ",
           l.jsx("a", { href: "https://guildbinder.github.io/", target: "_blank", rel: "noopener", children: "Guildbinder" }),
         ],
       }),

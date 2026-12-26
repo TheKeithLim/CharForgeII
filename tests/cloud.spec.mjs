@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { CHARS, storage } from "./helpers.mjs";
-import { PGRST, DB, device, rpc, sql, offline, uniq, cleanup, useProfile, profileId, heroesOf } from "./cloud/helpers.mjs";
+import { PGRST, DB, device, rpc, sql, offline, uniq, cleanup, useProfile, profileId, heroesOf, rtSent, rtListening } from "./cloud/helpers.mjs";
 
 test.skip(!PGRST || !DB, "needs the local Supabase stand-in (CF_PGRST, CF_DB_URL, CF_JWT_SECRET)");
 test.describe.configure({ timeout: 90_000 });
@@ -95,6 +95,62 @@ test("other profiles' heroes can be viewed but not changed", async ({ browser })
   const r = await rpc("cf_save", { p_profile: profileId(bo), p_id: id, p_base_rev: 1, p_data: { name: "hijacked" } });
   expect(r.body.message).toBe("cf:not-yours");
   expect(heroesOf(ana)[0].name).toBe("Brann");
+});
+
+// Without its 30-second sync, a device hears of changes only through a nudge.
+const noTimer = (page) =>
+  page.addInitScript(() => {
+    const every = window.setInterval;
+    window.setInterval = (f, ms, ...a) => (ms === 30000 ? 0 : every(f, ms, ...a));
+  });
+const channel = (name) => "cf-user-" + sql(`select topic from cf_profiles where name = '${name}'`);
+const nudges = (name) => rtSent.filter((m) => m.topic === "realtime:" + channel(name)).length;
+
+test("a save reaches the profile's other devices in seconds, with one nudge, and nobody else's", async ({ browser }) => {
+  const ana = uniq("ana"),
+    bo = uniq("bo");
+  const [a, b, c] = [await device(browser), await device(browser), await device(browser)];
+  for (const p of [a, b, c]) await noTimer(p);
+  await useProfile(a, ana);
+  await useProfile(c, bo);
+  await useProfile(b, ana);
+  for (const p of [b, c]) await p.goto("./");
+  await poll(() => rtListening(channel(ana)) && rtListening(channel(bo))).toBe(true);
+  await b.waitForTimeout(6000); // their own sync after opening the page
+  let calls = 0;
+  c.on("request", (r) => r.url().includes("/rpc/") && calls++);
+  const names = async () => (await storage(b, CHARS) || []).map((x) => x.name);
+  // A new hero, a change to it, and deleting it.
+  await starter(a, "Life Cleric");
+  const id = await rename(a, "Mirela");
+  await poll(names).toEqual(["Mirela"]);
+  const n = nudges(ana),
+    rev = heroesOf(ana)[0].rev;
+  await a.getByLabel(/Character name/).fill("Mirela the Bright");
+  await poll(names).toEqual(["Mirela the Bright"]);
+  // One save, one nudge: the device that hears it has nothing to answer.
+  await a.waitForTimeout(5000);
+  expect(heroesOf(ana)[0].rev).toBe(rev + 1);
+  expect(nudges(ana)).toBe(n + 1);
+  await a.evaluate(([k, id]) => localStorage.setItem(k, JSON.stringify(JSON.parse(localStorage.getItem(k)).filter((x) => x.id !== id))), [CHARS, id]);
+  await a.goto("./");
+  await a.reload();
+  await poll(names).toEqual([]);
+  expect(calls).toBe(0);
+});
+
+test("a device without live updates still has the change at its next 30-second sync", async ({ browser }) => {
+  const ana = uniq("ana"),
+    a = await device(browser),
+    b = await device(browser);
+  await b.addInitScript(() => delete window.WebSocket);
+  await useProfile(a, ana);
+  await useProfile(b, ana);
+  await b.goto("./");
+  await starter(a, "Life Cleric");
+  await rename(a, "Mirela");
+  await poll(() => heroesOf(ana).map((h) => h.name)).toEqual(["Mirela"]);
+  await expect.poll(async () => (await storage(b, CHARS) || []).map((x) => x.name), { timeout: 40_000 }).toEqual(["Mirela"]);
 });
 
 test("switching profiles swaps this device's heroes", async ({ browser }) => {

@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.25 — 2026-12-26
+
+### Your other devices catch up in seconds
+- With a hero open on two devices and none of your heroes in a party, a change saved on one could take up to 30 seconds to show on the other. It now takes a few seconds, as it already did with a party.
+- No database change. Reload the sheet on every device.
+
 ## v1.24 — 2026-12-26
 
 ### Damage and healing apply in the order they were sent
