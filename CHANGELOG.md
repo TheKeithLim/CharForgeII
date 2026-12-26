@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.23 — 2026-12-26
+
+### The DM can take back damage or healing
+- When the DM takes back a hit or a heal from the map, the sheet reverses what it really did: HP, temporary HP and Arcane Ward. Anything that happened since stays. The sheet says "The DM took back 5 damage" and the HP it leaves you with, and the party log shows it as undone.
+- A sheet that's closed does it when it's next opened. One that hasn't had the change yet never applies it.
+- Death saves and concentration stay as they are, and the sheet says so.
+- Database: run `supabase/schema.sql` again. Until then the sheet works as before.
+
+### Also
+- **Open the map** goes to the map on the same site as the sheet.
+- A link to Guildbinder, the page for both apps, under your heroes.
+
 ## v1.22 — 2026-12-25
 
 ### New name

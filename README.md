@@ -80,7 +80,7 @@ The tests (in `tests/`) cover the things that have broken before:
   database that isn't updated yet
 - DM tables (`tests/tables.spec.mjs`): the DM's calls and their errors,
   inviting, joining, leaving and blocking, damage applied once with two
-  devices open, conditions, initiative, the map's tickets, late changes, no jump in HP while a sheet saves, the table's
+  devices open, conditions, initiative, the map's tickets, late changes, taking changes back, no jump in HP while a sheet saves, the table's
   party, and the app with a database that isn't updated yet
 - party sends (`tests/party2.spec.mjs`): healing, temporary HP and items
   between party members, applied once with two of the target's devices open,
@@ -165,6 +165,16 @@ saves; keep that read in one `stable` function. Conditions work the same way
 but stay apart (`waiting_conditions`, and `table_conditions` in `cf_inbox`), so
 nothing that expects HP changes reads one. The last change to a condition
 counts, and one that no device has saved after 24 hours is dropped.
+
+The DM can take back damage or healing (`cf_table_undo`). If no device had it
+yet, none will apply it. If one had, the hero's own devices reverse it, when
+next opened if need be. Each change is recorded on the hero with what it really
+did (`play.cfApplied`), so taking it back adds that difference to the HP the
+hero has now. The record stays, marked as reversed, so no copy of the hero does it
+twice. Until a save shows that, the map sees the change under the hero's
+`undoing`. A change can be taken back for 24 hours after it was applied. Death
+saves and concentration aren't restored. A sheet still running the version from
+before this leaves it for the next one that has it.
 
 The map can ask a hero for initiative (`cf_table_initiative`). The sheet then
 offers the roll and sends the die and total back (`cf_table_roll`), and shows

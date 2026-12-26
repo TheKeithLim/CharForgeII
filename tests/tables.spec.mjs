@@ -55,6 +55,7 @@ async function dm() {
     },
     invite: (heroes, parties = [], room = "DRAGON-1234", ch = "live") => t.call("invite", { p_room: room, p_channel: ch, p_heroes: heroes, p_parties: parties }),
     hp: (hero, kind, amount, key = `ev_${tag()}${tag()}`) => t.call("hp", { p_hero: hero, p_kind: kind, p_amount: amount, p_event_key: key }),
+    undo: (hero, of, key = `un_${tag()}${tag()}`) => t.call("undo", { p_hero: hero, p_of: of, p_event_key: key }),
     // on: true or false; end(): the DM ends concentration on a spell.
     cond: (hero, condition, on, key = `ev_${tag()}${tag()}`, more = {}) => t.call("condition", { p_hero: hero, p_condition: condition, p_on: on, p_event_key: key, ...more }),
     end: (hero, spell, key) => t.cond(hero, "concentrating", false, key, { p_spell: spell }),
@@ -99,7 +100,7 @@ test("a table's key works, is stored only as a hash, and stops working when repl
   expect(t.id).toBeTruthy();
   expect(t.key.length).toBeGreaterThanOrEqual(40);
   expect(sql(`select row_to_json(x) from cf_tables x where id = '${t.id}'`)).not.toContain(t.key);
-  expect(await t.read()).toEqual({ v: 1, table: { id: t.id, name: t.name, room: null, channel: null }, party: null, invites: [], heroes: [], waiting: [], waiting_conditions: [] });
+  expect(await t.read()).toEqual({ v: 1, undo: true, table: { id: t.id, name: t.name, room: null, channel: null }, party: null, invites: [], heroes: [], waiting: [], waiting_conditions: [] });
   for (const k of [undefined, null, "", "wrong", t.key + "x", t.id])
     expect((await rpc("cf_table_read", { p_key: k })).body).toEqual({ error: "cf:bad-table" });
   const old = t.key,
@@ -160,7 +161,7 @@ test("a table can't see or change a hero until its player joins, or after it lea
   expect((await answer(a, inv.id)).body.ok).toBe(true);
   const r = await t.read();
   expect(r.invites[0].status).toBe("joined");
-  expect(r.heroes).toEqual([{ id: a.h, name: "Bors", portrait: hash, joined_at: expect.any(String), updated_at: expect.any(String), hp: 20, temp: 0, ward: 0, max: 30, ac: 16, speed: 30, darkvision: 60, conditions: [], exhaustion: 0, concentration: null, tickets: [], initiative_bonus: null, initiative: null, now: { hp: 20, temp: 0, ward: 0, conditions: [], concentration: null } }]);
+  expect(r.heroes).toEqual([{ id: a.h, name: "Bors", portrait: hash, joined_at: expect.any(String), updated_at: expect.any(String), hp: 20, temp: 0, ward: 0, max: 30, ac: 16, speed: 30, darkvision: 60, conditions: [], exhaustion: 0, concentration: null, tickets: [], initiative_bonus: null, initiative: null, undoing: [], now: { hp: 20, temp: 0, ward: 0, conditions: [], concentration: null } }]);
   expect(JSON.stringify(r)).not.toContain("secret");
   expect(await t.call("portraits", { p_hashes: [hash, "f".repeat(64)] })).toEqual({ [hash]: "data:image/png;base64,AAAA" });
   expect(await t.invite([a.h])).toEqual({ invited: 0, skipped: [{ id: a.h, why: "joined" }] });
@@ -993,7 +994,173 @@ test("the website key can call the table functions, but not the tables or the in
     expect((await fetch(`${PGRST}/${x}`)).status, x).toBe(401);
   const open = sql(`select string_agg(p.proname, ',' order by p.proname) from pg_proc p where p.pronamespace = 'public'::regnamespace and (p.proname like 'cf\\_table%' or p.proname like 'cf\\_hp%' or p.proname like 'cf\\_cond%' or p.proname like 'cf\\_init%') and has_function_privilege('anon', p.oid, 'execute')`);
   expect(open.split(",")).toEqual(["cf_table_answer", "cf_table_block", "cf_table_close_room", "cf_table_condition", "cf_table_create", "cf_table_hp", "cf_table_initiative", "cf_table_invite", "cf_table_leave", "cf_table_new_key",
-    "cf_table_party", "cf_table_portraits", "cf_table_read", "cf_table_remove", "cf_table_roll", "cf_table_room", "cf_table_search", "cf_table_start_party", "cf_table_ticket"]);
+    "cf_table_party", "cf_table_portraits", "cf_table_read", "cf_table_remove", "cf_table_roll", "cf_table_room", "cf_table_search", "cf_table_start_party", "cf_table_ticket", "cf_table_undo"]);
+});
+
+// ---- Taking a hit or heal back ----
+const undos = async (p) => (await inbox(p)).table_undos;
+const evOf = (id) => JSON.parse(sql(`select row_to_json(e) from cf_events e where id = ${id}`));
+const ek = () => `ev_${tag()}${tag()}`;
+
+test("undo before a device has the change cancels it, at any age, and nothing can apply it", async () => {
+  const t = await dm(),
+    a = await prof("ua", "Bors");
+  await sit(t, a);
+  expect((await t.read()).undo).toBe(true);
+  for (const age of ["0 hours", "30 hours"]) {
+    const k = ek(),
+      { id } = await t.hp(a.h, "damage", 5, k);
+    sql(`update cf_events set created_at = now() - interval '${age}' where id = ${id}`);
+    expect((await t.read()).waiting.map((x) => x.id)).toContain(id);
+    expect(await t.undo(a.h, k)).toEqual({ id, status: "cancelled", touched: [] });
+    const b = await inbox(a);
+    expect([b.table_events, b.table_undos, b.events, b.hp]).toEqual([[], [], [], []]);
+    expect((await claim(a, id)).ok).toBe(false);
+    expect((await claim(a, id, "decline")).ok).toBe(false);
+    expect((await claim(a, id, "settle")).ok).toBe(false);
+    expect((await t.read()).waiting).toEqual([]);
+    expect(await t.undo(a.h, k)).toEqual({ id, status: "cancelled", touched: [] });
+    expect(seat(await t.read(), a.h).undoing).toEqual([]);
+    // Sending the hit again with its key doesn't bring it back.
+    expect(await t.hp(a.h, "damage", 5, k)).toEqual({ id, status: "undone" });
+  }
+  // One the player dropped never changed the hero.
+  const k = ek(),
+    { id } = await t.hp(a.h, "heal", 5, k);
+  await claim(a, id, "decline");
+  expect((await t.undo(a.h, k)).status).toBe("cancelled");
+  expect(evOf(id).status).toBe("declined");
+});
+
+test("undo after it was applied goes to the hero's devices until a save has it reversed; repeats say where it stands", async () => {
+  const t = await dm(),
+    a = await prof("ub", "Bors");
+  await sit(t, a);
+  await save(a, a.h, { hp: 20 });
+  const k = ek(),
+    { id } = await t.hp(a.h, "damage", 5, k),
+    rec = { k: "damage", at: 1, h: 5, x: ["death-saves", "concentration", "<b>"] };
+  await claim(a, id);
+  await save(a, a.h, { hp: 15, cfApplied: { [id]: rec } });
+  const un = `un_${tag()}${tag()}`;
+  expect(await t.undo(a.h, k, un)).toEqual({ id, status: "undoing", touched: ["concentration", "death-saves"] });
+  for (const again of [un, `un_${tag()}${tag()}`]) expect(await t.undo(a.h, k, again)).toEqual({ id, status: "undoing", touched: ["concentration", "death-saves"] });
+  expect(await undos(a)).toEqual([{ id, kind: "damage", to_hero: a.h, to_name: "Bors", payload: { amount: 5 }, settled: false }]);
+  const b = await inbox(a);
+  expect([b.table_events, b.events, b.hp]).toEqual([[], [], []]); // where an older app looks
+  const rd = await t.read();
+  expect(seat(rd, a.h)).toMatchObject({ hp: 15, now: { hp: 15 }, undoing: [k] });
+  expect(rd.waiting).toEqual([]);
+  // One device claims it. If it closes before saving, it's offered again after 20 seconds.
+  expect((await Promise.all([claim(a, id, "settle"), claim(a, id, "settle")])).map((x) => x.ok).sort()).toEqual([false, true]);
+  expect(await undos(a)).toEqual([]);
+  sql(`update cf_events set settled_at = now() - interval '1 minute' where id = ${id}`);
+  expect((await undos(a))[0].settled).toBe(true);
+  // A save that still has the hit isn't the end of it; one with it reversed is.
+  await save(a, a.h, { note: 1 });
+  expect((await undos(a)).length).toBe(1);
+  await save(a, a.h, { hp: 20, cfApplied: { [id]: { ...rec, u: 2 } } });
+  expect(await undos(a)).toEqual([]);
+  expect(seat(await t.read(), a.h)).toMatchObject({ hp: 20, now: { hp: 20 }, undoing: [] });
+  expect((await t.undo(a.h, k)).status).toBe("undone");
+  // An old copy with the hit comes back from the history: reversed again.
+  await save(a, a.h, { hp: 15, cfApplied: { [id]: rec } });
+  expect(await undos(a)).toMatchObject([{ id, settled: false }]);
+  expect((await t.undo(a.h, k)).status).toBe("undoing");
+  expect(seat(await t.read(), a.h).undoing).toEqual([k]);
+  // A copy from before the hit has nothing to reverse.
+  await save(a, a.h, { hp: 20, cfApplied: {} });
+  expect(await undos(a)).toEqual([]);
+});
+
+test("undo checks the key, the hero and the hit, and has a day from when it was applied", async () => {
+  const t = await dm(),
+    u = await dm(),
+    a = await prof("uc", "Bors", "Bren"),
+    k = ek();
+  await sit(t, a);
+  await sit(t, a, a.hs?.[1] ?? sql(`select id from cf_heroes where profile_id = '${a.id}' and id <> '${a.h}'`));
+  const other = sql(`select id from cf_heroes where profile_id = '${a.id}' and id <> '${a.h}'`),
+    { id } = await t.hp(a.h, "damage", 5, k),
+    ck = ek();
+  await t.cond(a.h, "prone", true, ck);
+  const err = async (x) => (await x).error;
+  expect(await err(rpc("cf_table_undo", { p_key: "tk_nope", p_hero: a.h, p_of: k, p_event_key: ek() }).then((x) => x.body))).toBe("cf:bad-table");
+  for (const bad of [null, "", "short", "has space 1", "x".repeat(65)]) expect(await err(t.undo(a.h, k, bad)), String(bad)).toBe("cf:bad-key");
+  for (const of of [null, "", ek(), ck]) expect(await err(t.undo(a.h, of)), String(of)).toBe("cf:no-event");
+  expect(await err(t.undo(other, k))).toBe("cf:no-event");
+  expect(await err(t.undo(null, k))).toBe("cf:no-event");
+  expect(await err(u.undo(a.h, k))).toBe("cf:no-event"); // another table's hit
+  expect(evOf(id).status).toBe("pending");
+  await claim(a, id);
+  sql(`update cf_events set created_at = now() - interval '3 days', applied_at = now() - interval '25 hours' where id = ${id}`);
+  expect(await err(t.undo(a.h, k))).toBe("cf:too-late");
+  expect(evOf(id).status).toBe("applied");
+  sql(`update cf_events set applied_at = now() - interval '23 hours' where id = ${id}`);
+  expect((await t.undo(a.h, k)).status).toBe("undoing");
+  sql(`update cf_events set applied_at = now() - interval '9 days' where id = ${id}`);
+  // (No save ever had this one, so there's nothing left to reverse.)
+  expect((await t.undo(a.h, k)).status).toBe("undone");
+});
+
+test("a hero that left: no undo, but one from before still reaches it", async () => {
+  const t = await dm(),
+    a = await prof("ud", "Bors");
+  await sit(t, a);
+  const [k1, k2] = [ek(), ek()],
+    one = (await t.hp(a.h, "damage", 5, k1)).id,
+    two = (await t.hp(a.h, "damage", 6, k2)).id;
+  await claim(a, one);
+  await claim(a, two);
+  await save(a, a.h, { hp: 9, cfApplied: { [one]: { k: "damage", h: 5 }, [two]: { k: "damage", h: 6 } } });
+  expect((await t.undo(a.h, k1)).status).toBe("undoing");
+  await rpc("cf_table_leave", { p_profile: a.id, p_hero: a.h });
+  expect((await t.undo(a.h, k2)).error).toBe("cf:not-joined");
+  expect((await t.undo(a.h, k1)).status).toBe("undoing");
+  expect((await undos(a)).map((x) => x.id)).toEqual([one]);
+});
+
+test("undo shares the minute's limit with HP changes; a repeat is free", async () => {
+  const t = await dm(),
+    a = await prof("ue", "Bors"),
+    k = ek();
+  await sit(t, a);
+  await t.hp(a.h, "damage", 5, k);
+  await t.undo(a.h, k);
+  sql(`insert into cf_rate (key, minute, n) select 'hp:${t.id}', m, 60 from unnest(array[date_trunc('minute', now()), date_trunc('minute', now()) + interval '1 minute']) m on conflict (key, minute) do update set n = 60`);
+  expect(await t.undo(a.h, ek())).toMatchObject({ error: "cf:rate", retry_after: expect.any(Number) });
+  expect((await t.undo(a.h, k)).status).toBe("cancelled");
+});
+
+test("undo at the same moment as a claim, a save, another undo or leaving: one story, whichever is first", async () => {
+  const t = await dm(),
+    a = await prof("uf", "Bors");
+  await sit(t, a);
+  for (let i = 0; i < 12; i++) {
+    sql("delete from cf_rate");
+    const k = ek(),
+      { id } = await t.hp(a.h, "damage", 1, k);
+    // Against a device claiming it.
+    const [u, u2, c] = await Promise.all([t.undo(a.h, k), t.undo(a.h, k), claim(a, id)]);
+    expect([u.status, u2.status]).toEqual(Array(2).fill(c.ok ? "undoing" : "cancelled"));
+    expect((await undos(a)).some((x) => x.id === id)).toBe(c.ok);
+    await save(a, a.h, { cfApplied: {}, i });
+    // Against the save that first has the hit: reversed afterwards, either way.
+    const k2 = ek(),
+      b = (await t.hp(a.h, "damage", 1, k2)).id;
+    await claim(a, b);
+    const [v] = await Promise.all([t.undo(a.h, k2), save(a, a.h, { cfApplied: { [b]: { k: "damage", h: 1 } }, i: -i - 1 })]);
+    expect(v.status).toBe("undoing");
+    expect((await undos(a)).map((x) => x.id)).toEqual([b]);
+    // Against the save that has it reversed.
+    await save(a, a.h, { cfApplied: { [b]: { k: "damage", h: 1, u: 1 } } });
+    expect(await undos(a)).toEqual([]);
+  }
+  const k = ek(),
+    { id } = await t.hp(a.h, "damage", 1, k),
+    [u] = await Promise.all([t.undo(a.h, k), rpc("cf_table_leave", { p_profile: a.id, p_hero: a.h })]);
+  expect(["cancelled", "cf:not-joined"]).toContain(u.status || u.error);
+  expect(["undone", "declined"]).toContain(evOf(id).status);
 });
 
 // ---- On the sheet ----
@@ -1173,6 +1340,284 @@ test("up to 24 hours late it applies by itself and says so; after that the playe
   expect(hpOf(a.h).hp).toBe(max - 7);
 });
 
+// A hero at a table, with hit(): send a change and wait until the sheet saved it.
+const saved = (h) => JSON.parse(sql(`select data->'play' from cf_heroes where id = '${h}'`));
+async function fight(browser, base, opts) {
+  const t = await dm(),
+    a = await heroOn(browser, base, "Bors", opts);
+  await sit(t, a);
+  const at = (id) => evOf(id).saved_at;
+  return {
+    t, a, max: hpOf(a.h).max,
+    hit: async (n, kind = "damage", page = a.page) => {
+      const k = ek(),
+        { id } = await t.hp(a.h, kind, n, k);
+      await wake(page);
+      await poll(() => at(id)).not.toBeNull();
+      return { k, id };
+    },
+    back: async (e, page = a.page) => {
+      const r = await t.undo(a.h, e.k);
+      if (page) {
+        await wake(page);
+        await poll(() => at(e.id)).not.toBeNull();
+      }
+      return r;
+    },
+    // Change the hero as another device would, and wait for this one to have it.
+    set: async (play) => {
+      await save(a, a.h, play);
+      await wake(a.page);
+      await poll(async () => {
+        const p = (await storage(a.page, CHARS)).find((c) => c.id === a.h).play;
+        return Object.keys(play).every((k) => JSON.stringify(p[k]) === JSON.stringify(play[k]));
+      }).toBe(true);
+    },
+  };
+}
+
+for (const [name, opts] of [
+  ["1440 mouse", { viewport: { width: 1440, height: 900 } }],
+  ["1024 touch", { viewport: { width: 1024, height: 768 }, hasTouch: true }],
+  ["390 touch", PHONE],
+])
+  test(`the DM takes back damage and healing, exactly, at ${name}`, async ({ browser }) => {
+    const { t, a, max, hit, back, set } = await fight(browser, "ug", opts);
+    const said = (x) => expect(a.msgs).toContainText(x);
+    // From full HP, into temporary HP, and what's shown.
+    await set({ temp: 3 });
+    let e = await hit(5);
+    expect(saved(a.h)).toMatchObject({ hp: max - 2, temp: 0 });
+    expect(await back(e)).toMatchObject({ status: "undoing", touched: [] });
+    expect(saved(a.h)).toMatchObject({ hp: null, temp: 3 });
+    await said("The DM took back 5 damage to Bors. HP is now " + max);
+    await expect(a.msgs).not.toContainText("DM: 5 damage"); // in its place
+    expect(await a.page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    expect(await contrastFailures(a.page)).toEqual([]);
+    process.env.CF_SHOTS && (await a.page.screenshot({ path: `${process.env.CF_SHOTS}/undo-${opts.viewport.width}.png` }));
+    const no = a.msgs.getByRole("button", { name: "Dismiss" });
+    opts.hasTouch ? await no.tap() : await no.click();
+    await expect(a.msgs).toHaveCount(0);
+    // To 0 HP by more than it had: back by what it really lost. Concentration stays ended.
+    await set({ temp: 0, hp: 4, concentration: "Bless" });
+    e = await hit(9);
+    expect(saved(a.h)).toMatchObject({ hp: 0, concentration: null });
+    const more = await hit(2); // already at 0: a failed death save, no HP
+    expect(saved(a.h).deathSaves.fail).toBe(1);
+    expect(await back(more)).toMatchObject({ touched: ["death-saves"] });
+    expect(saved(a.h)).toMatchObject({ hp: 0, deathSaves: { fail: 1 } });
+    expect(await back(e)).toMatchObject({ touched: ["concentration"] });
+    expect(saved(a.h)).toMatchObject({ hp: 4, concentration: null, deathSaves: { fail: 1 } });
+    await said("Concentration that ended with it stays ended. Death saves stay as they are");
+    // Healing that stopped at the maximum.
+    await set({ hp: max - 2, deathSaves: { success: 0, fail: 0 } });
+    e = await hit(8, "heal");
+    expect(saved(a.h).hp).toBeNull();
+    await back(e);
+    expect(saved(a.h).hp).toBe(max - 2);
+    await said("took back 8 healing");
+    // Again changes nothing.
+    expect((await t.undo(a.h, e.k)).status).toBe("undone");
+    await wake(a.page);
+    await a.page.waitForTimeout(800);
+    expect(saved(a.h).hp).toBe(max - 2);
+  });
+
+test("taking back a hit leaves later ones, and a hit and a heal both taken back leave nothing", async ({ browser }) => {
+  const { a, max, hit, back } = await fight(browser, "uh"),
+    play = () => saved(a.h),
+    x = await hit(3),
+    y = await hit(2);
+  await back(x);
+  expect(play().hp).toBe(max - 2);
+  await back(y);
+  expect(play().hp).toBeNull();
+  for (const first of [0, 1]) {
+    const both = [await hit(4), await hit(7, "heal")];
+    expect(play().hp).toBeNull();
+    await back(both[first]);
+    expect(play().hp).toBe(first ? max - 4 : null);
+    await back(both[1 - first]);
+    expect(play().hp).toBeNull();
+  }
+});
+
+test("a heal and then a hit to 0 HP, both taken back in either order", async ({ browser }) => {
+  const { a, hit, back, set } = await fight(browser, "uq");
+  for (const first of [0, 1]) {
+    await set({ hp: 2 });
+    const both = [await hit(4, "heal"), await hit(9)];
+    expect(saved(a.h).hp).toBe(0);
+    await back(both[first]);
+    await back(both[1 - first]);
+    expect(saved(a.h).hp).toBe(2);
+  }
+});
+
+test("temporary HP come back whichever hit is taken back first, but never on top of newer ones", async ({ browser }) => {
+  const { a, hit, back, set } = await fight(browser, "ur");
+  for (const first of [0, 1]) {
+    await set({ hp: null, temp: 6 });
+    const both = [await hit(2), await hit(3)];
+    expect(saved(a.h).temp).toBe(1);
+    await back(both[first]);
+    await back(both[1 - first]);
+    expect(saved(a.h).temp).toBe(6);
+  }
+  await set({ hp: null, temp: 5 });
+  const x = await hit(5);
+  await set({ temp: 8 });
+  await back(x);
+  expect(saved(a.h).temp).toBe(8);
+});
+
+test("after a long rest there's nothing left to give back", async ({ browser }) => {
+  const { a, hit, back, set } = await fight(browser, "us");
+  await set({ temp: 5 });
+  const x = await hit(8),
+    y = await hit(2, "heal");
+  expect(saved(a.h).hp).not.toBeNull();
+  await a.page.getByRole("button", { name: "Take a short or long rest" }).click();
+  await a.page.getByRole("menuitem", { name: /Long rest/ }).click();
+  await a.page.getByRole("dialog").getByRole("button", { name: /Finish long rest/ }).click();
+  await poll(() => saved(a.h).hp).toBeNull();
+  await back(x);
+  await back(y);
+  expect(saved(a.h)).toMatchObject({ hp: null, temp: 0 });
+});
+
+test("the Arcane Ward gets back what it took, up to its maximum", async ({ browser }) => {
+  const { a, hit, back, set } = await fight(browser, "ui");
+  // An Abjuration wizard of level 6, as another device would save it.
+  sql(`update cf_heroes set data = data || '{"classId": "wizard", "subclassId": "abjuration", "level": 6}', rev = rev + 1, updated_at = now() where id = '${a.h}'`);
+  await wake(a.page);
+  const ward = a.page.getByRole("group", { name: "Arcane Ward" });
+  await expect(ward).toBeVisible();
+  const max = Number((await ward.innerText()).match(/Max (\d+)/)[1]);
+  await set({ ward: max - 1, hp: 9 });
+  const e = await hit(max + 1);
+  expect(saved(a.h)).toMatchObject({ ward: 0, hp: 7 });
+  await set({ ward: 3 }); // recharged since
+  await back(e);
+  expect(saved(a.h)).toMatchObject({ ward: max, hp: 9 });
+});
+
+test("a hit taken back while the sheet is closed is reversed when it opens, and in the party log", async ({ browser }) => {
+  const { t, a, max, hit, back } = await fight(browser, "uj");
+  await start(a);
+  const e = await hit(5);
+  await a.page.goto("about:blank");
+  expect((await back(e, null)).status).toBe("undoing");
+  expect(seat(await t.read(), a.h).hp).toBe(max - 5);
+  await a.page.goto(`./#/sheet/${a.h}`);
+  await poll(() => seat0(a.h)).toBe(max);
+  await poll(async () => seat(await t.read(), a.h).hp).toBe(max);
+  await view(a.page, "Story");
+  await expect(a.page.getByRole("list", { name: "Party log" })).toContainText("DM: 5 damage to Bors (undone)");
+  // One that was still waiting: the sheet never applies it, nor says anything.
+  await a.page.goto("about:blank");
+  const k = ek();
+  await t.hp(a.h, "damage", 7, k);
+  expect((await t.undo(a.h, k)).status).toBe("cancelled");
+  await a.page.goto(`./#/sheet/${a.h}`);
+  await wake(a.page);
+  await a.page.waitForTimeout(1500);
+  expect(hpOf(a.h).hp).toBe(max);
+  await expect(a.msgs).toHaveCount(0);
+});
+const seat0 = (h) => hpOf(h).hp;
+
+test("with two devices open a hit is taken back once, also when the first closes before saving", async ({ browser }) => {
+  const { t, a, max, hit } = await fight(browser, "uk"),
+    two = await second(browser, a);
+  const has = async (page, id, u) => poll(async () => { await wake(page); return !!(await storage(page, CHARS)).find((c) => c.id === a.h).play.cfApplied?.[id]?.[u ? "u" : "at"]; }).toBe(true);
+  const e = await hit(6);
+  await has(two, e.id);
+  await t.undo(a.h, e.k);
+  await Promise.all([wake(a.page), wake(two)]);
+  await poll(() => hpOf(a.h).hp).toBe(max);
+  for (const x of [a.page, two]) await has(x, e.id, true);
+  for (let i = 0; i < 2; i++) (await Promise.all([wake(a.page), wake(two)]), await two.waitForTimeout(600));
+  expect(hpOf(a.h).hp).toBe(max);
+  await expect(two.locator(".cf-ptoast", { hasText: "another device at the same time" })).toHaveCount(0);
+  // Claimed by a device that never saved it.
+  const f = await hit(4);
+  await has(two, f.id);
+  await offline(a.page, true);
+  await offline(two, true);
+  await t.undo(a.h, f.k);
+  await claim(a, f.id, "settle");
+  sql(`update cf_events set settled_at = now() - interval '1 minute' where id = ${f.id}`);
+  await offline(two, false);
+  await wake(two);
+  await poll(() => hpOf(a.h).hp).toBe(max);
+  await offline(a.page, false);
+  await wake(a.page);
+  await has(a.page, f.id, true);
+  expect(hpOf(a.h).hp).toBe(max);
+});
+
+test("a hit that was claimed but never saved, then taken back, isn't applied or reversed", async ({ browser }) => {
+  const { t, a, max } = await fight(browser, "ul"),
+    k = ek();
+  a.page.context().cfOffline = true;
+  const { id } = await t.hp(a.h, "damage", 6, k);
+  await claim(a, id);
+  sql(`update cf_events set applied_at = now() - interval '1 minute' where id = ${id}`);
+  // No save had it and the device is long gone: the saved HP is right as it is.
+  expect((await t.undo(a.h, k)).status).toBe("undoing");
+  expect(seat(await t.read(), a.h)).toMatchObject({ hp: max, undoing: [] });
+  expect((await t.undo(a.h, k)).status).toBe("undone");
+  a.page.context().cfOffline = false;
+  for (let i = 0; i < 3; i++) (await wake(a.page), await a.page.waitForTimeout(500));
+  expect(hpOf(a.h).hp).toBe(max);
+});
+
+test("a hit in the more-than-a-day-late prompt leaves it when the DM takes it back", async ({ browser }) => {
+  const { t, a, max } = await fight(browser, "um"),
+    k = ek();
+  a.page.context().cfOffline = true;
+  const { id } = await t.hp(a.h, "damage", 4, k);
+  sql(`update cf_events set created_at = now() - interval '30 hours' where id = ${id}`);
+  a.page.context().cfOffline = false;
+  await wake(a.page);
+  const q = a.msgs.locator(".cf-ptoast", { hasText: "4 damage" });
+  await expect(q).toContainText("30 hours ago");
+  expect((await t.undo(a.h, k)).status).toBe("cancelled");
+  // Tapped before the sheet heard of it: not applied.
+  await q.getByRole("button", { name: "Apply" }).click();
+  await expect(q).toHaveCount(0);
+  await wake(a.page);
+  await a.page.waitForTimeout(700);
+  expect(hpOf(a.h).hp).toBe(max);
+});
+
+test("a hit applied by the app from before this is taken back by its amount, up to the maximum", async ({ browser }) => {
+  const { a, max, hit, back, set } = await fight(browser, "un");
+  for (const [n, from, to] of [[5, max, null], [6, 4, Math.min(max, 6)]]) {
+    await set({ hp: from === max ? null : from });
+    const e = await hit(n),
+      ap = { ...saved(a.h).cfApplied, [e.id]: { k: "damage", at: Date.now() } }; // as it noted it
+    await set({ cfApplied: ap });
+    await back(e);
+    expect(saved(a.h).hp).toBe(to);
+  }
+});
+
+test("records are kept while the DM can take a change back", async ({ browser }) => {
+  const { a, max, hit, back, set } = await fight(browser, "uo"),
+    e = await hit(3),
+    now = Date.now(),
+    many = (from, n, at) => Object.fromEntries(Array.from({ length: n }, (_, i) => [from + i, { k: "temp_hp", at }]));
+  // 150 newer ones from today, and 150 older ones from last week.
+  await set({ cfApplied: { ...many(1, 150, now - 7 * 864e5), ...saved(a.h).cfApplied, ...many(9e8, 150, now) } });
+  await hit(1);
+  const ks = Object.keys(saved(a.h).cfApplied);
+  expect(ks.length).toBe(152);
+  await back(e);
+  expect(saved(a.h).hp).toBe(max - 1);
+});
+
 test("the sheet saves speed and darkvision for the table", async ({ browser }) => {
   const a = await heroOn(browser, "bg", "Bors");
   const s = JSON.parse(sql(`select data->'cfSum' from cf_heroes where id = '${a.h}'`));
@@ -1185,7 +1630,7 @@ test("before the database is updated, the sheet shows nothing about tables and h
     b = await prof("bi", "Aria"),
     p = await start(b);
   await a.page.route(`${CLOUD}/rest/v1/rpc/cf_inbox`, async (r) => {
-    const { tables, table_invites, table_events, table_conditions, table_initiative, asks, blocked, ...old } = await (await r.fetch({ url: `${PGRST}/rpc/cf_inbox` })).json();
+    const { tables, table_invites, table_events, table_conditions, table_initiative, table_undos, asks, blocked, ...old } = await (await r.fetch({ url: `${PGRST}/rpc/cf_inbox` })).json();
     return r.fulfill({ json: old });
   });
   await joinParty(b.id, p.id, a.id, a.h);

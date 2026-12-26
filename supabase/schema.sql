@@ -283,6 +283,10 @@ alter table public.cf_events add column if not exists table_id uuid references p
 alter table public.cf_events alter column party_id drop not null;
 alter table public.cf_events drop constraint if exists cf_events_home_check;
 alter table public.cf_events add constraint cf_events_home_check check (party_id is not null or table_id is not null);
+-- For a table's damage or healing that the DM took back after it was applied
+-- (undone, cf_table_undo), saved_at is when a save first no longer had it.
+create index if not exists cf_events_table_undone on public.cf_events (to_hero, id)
+  where status = 'undone' and applied_at is not null and table_id is not null;
 create unique index if not exists cf_events_table_key on public.cf_events (table_id, client_key) where table_id is not null;
 
 -- Close the tables to the website's key. Only the functions below can reach them.
@@ -552,6 +556,15 @@ begin
                  where n.to_hero = p_id and n.kind = 'condition' and n.status = 'applied' and n.id > e.id
                    and n.payload->>'condition' = e.payload->>'condition'
                    and p_data->'play'->'cfApplied' ? n.id::text)));
+  -- A hit or heal the DM took back: done once a copy without it is saved (never
+  -- there, or marked as reversed), and to do again if an old copy with it comes back.
+  update public.cf_events e set saved_at = case when x.has then null else now() end,
+         settled_at = case when x.has then null else e.settled_at end
+    from (select n.id, coalesce(p_data->'play'->'cfApplied' ? n.id::text
+                                and not coalesce(p_data->'play'->'cfApplied'->(n.id::text) ? 'u', false), false) as has
+            from public.cf_events n
+           where n.to_hero = p_id and n.status = 'undone' and n.applied_at is not null and n.table_id is not null) x
+   where e.id = x.id and e.status = 'undone' and e.kind in ('damage', 'heal') and x.has = (e.saved_at is not null);
   return json_build_object('ok', true, 'rev', r);
 end $$;
 
@@ -1200,7 +1213,7 @@ end $$;
 -- the app can listen for nudges, and invites waiting for your answer.
 -- What comes from DM tables is under its own names, so that versions of the app
 -- that don't know about damage never see it: tables (where your heroes are),
--- table_invites, table_events (HP), table_conditions, table_initiative, asks (heroes wanting to join a party you run)
+-- table_invites, table_events (HP), table_undos (HP changes taken back), table_conditions, table_initiative, asks (heroes wanting to join a party you run)
 -- and blocked (tables you take no invites from).
 create or replace function public.cf_inbox(p_profile uuid) returns json
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -1261,7 +1274,21 @@ begin
               or (e.status = 'applied' and e.saved_at is null and e.applied_at < now() - interval '20 seconds'))
        order by e.id
        limit 100) x), '[]'::json),
-    -- The same for conditions, which are dropped after 24 hours.
+    -- Taken back by the DM after a device applied them, and in every save since: to
+    -- reverse, also after the hero left the table. settled: a device claimed that over
+    -- 20 seconds ago.
+    'table_undos', coalesce((
+    select json_agg(x order by x.id) from (
+      select e.id, e.kind, e.to_hero, coalesce(nullif(btrim(h.data->>'name'), ''), 'An unnamed hero') as to_name,
+             e.payload, e.settled_at is not null as settled
+        from public.cf_events e
+        join public.cf_heroes h on h.id = e.to_hero and h.profile_id = p_profile and not h.deleted
+       where e.kind in ('damage', 'heal') and e.table_id is not null and e.status = 'undone'
+         and e.applied_at is not null and e.saved_at is null
+         and (e.settled_at is null or e.settled_at < now() - interval '20 seconds')
+       order by e.id
+       limit 100) x), '[]'::json),
+    -- The same as table_events for conditions, which are dropped after 24 hours.
     'table_conditions', coalesce((
     select json_agg(x order by x.id) from (
       select e.id, e.kind, e.status, e.to_hero, coalesce(nullif(btrim(h.data->>'name'), ''), 'An unnamed hero') as to_name,
@@ -1360,7 +1387,7 @@ end $$;
 --   decline (target)  a pending give, or a change from a DM table -> declined
 --   undo    (sender, within 10 seconds of sending) pending or applied -> undone;
 --           (target, within an hour) applied heal or temp_hp -> undone
---   settle  (target)  an undone heal or temp_hp that was applied: about to reverse it
+--   settle  (target)  an undone change that was applied: about to reverse it
 --           (sender)  a resolved give: about to take the item back, or let it go
 create or replace function public.cf_resolve(p_profile uuid, p_event bigint, p_action text) returns json
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -1454,6 +1481,17 @@ language sql stable security definer set search_path = public, pg_temp as $$
      and (status = 'pending' or (status = 'applied' and saved_at is null));
 $$;
 
+-- A table's damage and healing that the DM took back, but that the hero's saved
+-- numbers still include. (Or may be about to: a device that applied one saves it
+-- within seconds.)
+create or replace function public.cf_hp_undoing(p_hero text) returns setof public.cf_events
+language sql stable security definer set search_path = public, pg_temp as $$
+  select e.* from public.cf_events e join public.cf_heroes h on h.id = e.to_hero
+   where e.to_hero = p_hero and e.kind in ('damage', 'heal') and e.table_id is not null
+     and e.status = 'undone' and e.applied_at is not null and e.saved_at is null
+     and (e.applied_at > now() - interval '20 seconds' or h.data->'play'->'cfApplied' ? e.id::text);
+$$;
+
 -- Whether a hero's initiative still counts (it may be hidden: "off"), and as the
 -- map and the sheet get it.
 create or replace function public.cf_init_live(m public.cf_table_members) returns boolean
@@ -1487,7 +1525,9 @@ $$;
 -- temporary HP, then HP; healing stops at the maximum; the higher temporary HP
 -- is kept. Its conditions and concentration are the saved ones with the waiting
 -- changes to them applied in order.
-create or replace function public.cf_table_hero(p_hero text) returns json
+-- undoing: this table's changes that were taken back and are still in the saved HP.
+drop function if exists public.cf_table_hero(text);
+create or replace function public.cf_table_hero(p_hero text, p_table uuid) returns json
 language plpgsql stable security definer set search_path = public, pg_temp as $$
 declare h public.cf_heroes; e public.cf_events; pl jsonb; su jsonb; pic text;
   mx int; hp int; tmp int; wd int; hp0 int; tmp0 int; wd0 int; a int; x int;
@@ -1536,6 +1576,7 @@ begin
                           where k.hero_id = p_hero and k.created_at > now() - interval '10 minutes'), '[]'::json),
     'initiative_bonus', public.cf_num(su->'initiative'),
     'initiative', (select public.cf_init_json(m) from public.cf_table_members m where m.hero_id = p_hero and public.cf_init_live(m) and m.init_state <> 'off'),
+    'undoing', coalesce((select json_agg(u.client_key order by u.id) from public.cf_hp_undoing(p_hero) u where u.table_id = p_table), '[]'::json),
     'hp', hp0, 'temp', tmp0, 'ward', wd0, 'max', mx, 'ac', public.cf_num(su->'ac'),
     'speed', public.cf_num(su->'speed'), 'darkvision', public.cf_num(su->'darkvision'),
     'conditions', to_json(cs0), 'exhaustion', least(greatest(coalesce(public.cf_num(pl->'exhaustion'), 0), 0), 6), 'concentration', sp0,
@@ -1547,7 +1588,7 @@ end $$;
 -- a sheet saves.
 create or replace function public.cf_table_json(p_table uuid) returns json
 language sql stable security definer set search_path = public, pg_temp as $$
-  select json_build_object('v', 1,
+  select json_build_object('v', 1, 'undo', true,
     'table', json_build_object('id', t.id, 'name', t.name, 'room', t.room, 'channel', t.channel),
     'party', (select json_build_object('id', p.id, 'name', p.name) from public.cf_parties p
                where p.id = t.party_id and p.deleted_at is null),
@@ -1568,7 +1609,7 @@ language sql stable security definer set search_path = public, pg_temp as $$
         left join public.cf_heroes h on h.id = i.hero_id
         left join public.cf_parties p on p.id = i.party_id
        where i.table_id = t.id and i.created_at > now() - interval '24 hours'), '[]'::json),
-    'heroes', coalesce((select json_agg(public.cf_table_hero(m.hero_id) order by m.joined_at, m.hero_id)
+    'heroes', coalesce((select json_agg(public.cf_table_hero(m.hero_id, t.id) order by m.joined_at, m.hero_id)
                           from public.cf_table_members m where m.table_id = t.id), '[]'::json),
     'waiting', coalesce((
       select json_agg(json_build_object('id', e.id, 'hero', e.to_hero, 'kind', e.kind,
@@ -2026,6 +2067,58 @@ language sql security definer set search_path = public, pg_temp as $$
     p_event_key);
 $$;
 
+-- Take back damage or healing: p_of is its event key, p_event_key the undo's own.
+-- Returns "status": cancelled (no device had applied it, and none can now),
+-- undoing (one had: the hero's own devices reverse what it did) or undone (the
+-- saved HP shows that). Asking again changes nothing and says where it stands.
+-- "touched" has what the change did that isn't restored: "concentration" (it ended)
+-- and "death-saves"; known once the sheet has saved the change.
+-- Errors, besides the usual ones: cf:no-event (no such damage or healing for this
+-- hero from this table) and cf:too-late (applied over 24 hours ago).
+create or replace function public.cf_table_undo(p_key text default null, p_hero text default null, p_of text default null,
+                                                p_event_key text default null) returns json
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare t public.cf_tables := public.cf_table_of(p_key); e public.cf_events; r json; st text; x jsonb;
+begin
+  if t.id is null then return public.cf_err('cf:bad-table'); end if;
+  if coalesce(p_event_key, '') !~ '^[A-Za-z0-9_-]{8,64}$' then return public.cf_err('cf:bad-key'); end if;
+  select * into e from public.cf_events
+   where table_id = t.id and client_key = p_of and to_hero = p_hero and kind in ('damage', 'heal');
+  if e.id is null or e.status <> 'undone' then
+    r := public.cf_table_tick(t.id, 'hp');
+    if r is not null then return r; end if;
+    if e.id is null then return public.cf_err('cf:no-event'); end if;
+    -- In this order: a hero leaving does the same.
+    perform 1 from public.cf_table_members where hero_id = p_hero and table_id = t.id for share;
+    if not found then return public.cf_err('cf:not-joined'); end if;
+    -- Waits for a device claiming or saving it right now.
+    select * into e from public.cf_events where id = e.id for no key update;
+    if e.id is null then return public.cf_err('cf:no-event'); end if;
+  end if;
+  if e.status = 'undone' then
+    st := case when e.applied_at is null then 'cancelled'
+               when exists (select 1 from public.cf_hp_undoing(p_hero) u where u.id = e.id) then 'undoing'
+               else 'undone' end;
+  elsif e.status = 'pending' then
+    update public.cf_events set status = 'undone', resolved_at = now(), settled_at = now() where id = e.id;
+    st := 'cancelled';
+  elsif e.status = 'applied' then
+    if e.applied_at < now() - interval '24 hours' then return public.cf_err('cf:too-late'); end if;
+    update public.cf_events set status = 'undone', resolved_at = now(), settled_at = null, saved_at = null where id = e.id;
+    st := 'undoing';
+  else
+    st := 'cancelled';  -- dropped by the player, or expired: it never changed the hero
+  end if;
+  if e.applied_at is not null then
+    select h.data->'play'->'cfApplied'->(e.id::text)->'x' into x from public.cf_heroes h where h.id = p_hero;
+  end if;
+  if e.status <> 'undone' then
+    perform public.cf_nudge_profile((select profile_id from public.cf_heroes where id = p_hero));
+  end if;
+  return json_build_object('id', e.id, 'status', st, 'touched',
+    to_json(array(select c from unnest(array['concentration', 'death-saves']) c where jsonb_typeof(x) = 'array' and x ? c)));
+end $$;
+
 -- Set or clear a condition on a hero at the table (p_on true or false), or end
 -- its concentration: p_condition 'concentrating', p_on false, and p_spell the
 -- spell as cf_table_read gave it.
@@ -2192,9 +2285,9 @@ revoke execute on function public.cf_tick(uuid, text), public.cf_nudge(text), pu
   public.cf_party_drop(text, text, text, jsonb), public.cf_party_on_hero(), public.cf_party_on_profile(),
   public.cf_expire(), public.cf_table_expire(uuid), public.cf_invites_waiting(text), public.cf_table_drop(text, boolean),
   public.cf_err(text), public.cf_num(jsonb), public.cf_table_of(text), public.cf_table_newkey(), public.cf_table_tick(uuid, text),
-  public.cf_hp_waiting(text), public.cf_cond_ids(), public.cf_cond_waiting(text),
+  public.cf_hp_waiting(text), public.cf_hp_undoing(text), public.cf_cond_ids(), public.cf_cond_waiting(text),
   public.cf_init_live(public.cf_table_members), public.cf_init_json(public.cf_table_members),
-  public.cf_table_event(text, text, text, jsonb, boolean, text), public.cf_table_hero(text), public.cf_table_json(uuid), public.cf_table_room_ok(text, text),
+  public.cf_table_event(text, text, text, jsonb, boolean, text), public.cf_table_hero(text, uuid), public.cf_table_json(uuid), public.cf_table_room_ok(text, text),
   public.cf_table_seat(uuid, text, boolean, boolean), public.cf_table_adopt(uuid, uuid, boolean), public.cf_table_ask(uuid, text, uuid)
   from public, anon, authenticated;
 drop function if exists public.cf_party_close_empty(uuid);
@@ -2218,7 +2311,7 @@ grant execute on function
   public.cf_table_create(text), public.cf_table_new_key(text), public.cf_table_read(text), public.cf_table_search(text, text),
   public.cf_table_room(text, text, text), public.cf_table_close_room(text),
   public.cf_table_invite(text, text, text, jsonb, jsonb), public.cf_table_remove(text, text), public.cf_table_party(text, text),
-  public.cf_table_portraits(text, jsonb), public.cf_table_hp(text, text, text, jsonb, text),
+  public.cf_table_portraits(text, jsonb), public.cf_table_hp(text, text, text, jsonb, text), public.cf_table_undo(text, text, text, text),
   public.cf_table_condition(text, text, text, jsonb, text, text), public.cf_table_initiative(text, jsonb),
   public.cf_table_roll(uuid, text, text, integer, integer, text), public.cf_table_ticket(uuid, text, text),
   public.cf_table_answer(uuid, bigint, boolean, boolean, boolean), public.cf_table_leave(uuid, text),

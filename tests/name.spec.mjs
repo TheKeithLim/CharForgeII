@@ -44,7 +44,9 @@ test("the title, header, version line and credits say Herobinder", async ({ page
   await page.locator(".cf-starter").first().click();
   await page.waitForURL(/#\/build\//);
   await page.goto("./#/");
-  await expect(page.locator(".cf-ver")).toHaveText("Herobinder v1.22");
+  await expect(page.locator(".cf-ver")).toHaveText("Herobinder v1.23 · part of Guildbinder");
+  const link = page.locator(".cf-ver").getByRole("link", { name: "Guildbinder" });
+  for (const [k, v] of [["href", "https://guildbinder.github.io/"], ["target", "_blank"], ["rel", "noopener"]]) await expect(link).toHaveAttribute(k, v);
   expect(await read("app.js")).toContain("Herobinder · summaries are the app’s own; full rules text comes from the SRD 5.1 (CC-BY-4.0)");
 });
 
@@ -100,6 +102,32 @@ test("heroes, homebrew, the profile and its table from v1.21 are all still there
   await kept(page, before);
   await view(page, "Gear");
 });
+
+// The app as served from an address, without leaving this computer.
+for (const [at, map] of [
+  ["https://thekeithlim.github.io/herobinder/", "https://thekeithlim.github.io/dungeonbinder/"],
+  ["https://guildbinder.github.io/herobinder/", "https://guildbinder.github.io/dungeonbinder/"],
+  // Not GitHub Pages over https: the live map.
+  ["https://example.github.io.evil.test/herobinder/", "https://thekeithlim.github.io/dungeonbinder/"],
+  ["http://guildbinder.github.io/herobinder/", "https://thekeithlim.github.io/dungeonbinder/"],
+  ["http://127.0.0.1:4173/", "https://thekeithlim.github.io/dungeonbinder/"],
+])
+  test(`at ${at} the map link goes to ${map}`, async ({ browser }) => {
+    const ctx = await browser.newContext({ serviceWorkers: "block" }),
+      page = await ctx.newPage(),
+      before = await old(),
+      base = new URL(at).pathname;
+    await ctx.route(new URL(at).origin + "/**", (r) => {
+      const f = new URL(r.request().url()).pathname.slice(base.length) || "index.html";
+      return f === "cloud-config.js" ? r.fulfill({ contentType: "text/javascript", body: NOWHERE }) : r.fulfill({ path: path.join(ROOT, f) });
+    });
+    await page.goto(at);
+    await page.evaluate((e) => Object.entries(e).forEach(([k, v]) => localStorage.setItem(k, v)), before);
+    await page.goto(`${at}#/sheet/${JSON.parse(before[CHARS]).find((c) => c.name === "Bors").id}`);
+    await page.reload();
+    await expect(page.getByRole("region", { name: "DM's table" }).getByRole("link", { name: "Open the map" })).toHaveAttribute("href", map + "#room=DRAGON-1234");
+    await ctx.close();
+  });
 
 test("a backup made by v1.21 restores, and a new one has the new name and the same format", async ({ page }) => {
   const errors = trackErrors(page),
