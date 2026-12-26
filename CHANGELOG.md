@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.24 — 2026-12-26
+
+### Damage and healing apply in the order they were sent
+- With a hero open on two devices, a hit and a heal sent close together could apply the other way round. At full HP the heal then did nothing, and the sheet and the map showed different HP. They now always apply in the order they were sent.
+- The second change can take a second or two longer to show. If the device that took the first one closed before saving it, that's up to about 20 seconds.
+- Database: run `supabase/schema.sql` again for the full fix. Reload the sheet on every device.
+
 ## v1.23 — 2026-12-26
 
 ### The DM can take back damage or healing

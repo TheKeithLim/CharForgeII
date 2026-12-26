@@ -41428,19 +41428,45 @@ const cfCloud = (() => {
       return y ? { ...x, total: y.total } : x;
     });
     listen();
-    // Both kinds in the order they were sent, which matters at 0 HP and at full HP.
-    const tev = [...(res?.table_events || []), ...(res?.table_conditions || [])],
-      evs = [...(res?.events || []), ...tev.filter((e) => e.status === "pending").map((e) => ({ ...e, dm: !0 }))].sort((a, b) => a.id - b.id);
+    // All in the order they were sent, which matters at 0 HP and at full HP. "hp" and
+    // table changes that are "applied" were lost before a save: hpSync repairs those.
+    const evs = [
+      ...(res?.events || []),
+      ...[...(res?.table_events || []), ...(res?.table_conditions || [])].map((e) => ({ ...e, dm: !0, fix: e.status === "applied" })),
+      ...(res?.hp || []).map((e) => ({ ...e, fix: !0 })),
+    ].sort((a, b) => a.id - b.id);
+    // Another device may have an earlier change that isn't in this copy of the hero yet
+    // (taken), or have just won one from this device (lost). The hero's later changes
+    // then wait for the next sync.
+    const lost = {},
+      waits = (ev) => {
+        const w =
+          lost[ev.to_hero] ||
+          (res?.taken || []).some(
+            (t) =>
+              t.hero === ev.to_hero &&
+              t.id < ev.id &&
+              !(t.condition && t.condition === ev.payload?.condition) &&
+              !heroOf(t.hero)?.play?.cfApplied?.[t.id],
+          );
+        return (w && (held = !0), w);
+      };
+    let held = !1;
     const inc = [],
       old = [];
     for (const ev of evs) {
-      if (ev.dm) {
+      if (ev.fix) waits(ev) || hpSync([ev]);
+      else if (ev.dm) {
         if (!heroOf(ev.to_hero)) continue; // not on this device yet: another sync will have it
-        ev.late ? old.push(ev) : await takeTable(ev);
+        if (ev.late) old.push(ev);
+        else if (!waits(ev) && !(await takeTable(ev)).ok) lost[ev.to_hero] = !0;
       } else if (ev.to_me && ev.status === "pending" && (ev.kind === "heal" || ev.kind === "temp_hp")) {
-        if (!heroOf(ev.to_hero)) continue; // not on this device yet: another sync will have it
+        if (!heroOf(ev.to_hero) || waits(ev)) continue; // not on this device yet: another sync will have it
         const r = await claim(ev.id, "apply");
-        if (!r.ok) continue;
+        if (!r.ok) {
+          lost[ev.to_hero] = !0;
+          continue;
+        }
         let rec;
         mut(ev.to_hero, (c) => {
           const x = applyHP(c, ev);
@@ -41516,7 +41542,6 @@ const cfCloud = (() => {
     }
     ((incoming = inc), (late = old));
     fxSync(res?.fx);
-    hpSync([...(res?.hp || []), ...tev.filter((e) => e.status === "applied")].sort((a, b) => a.id - b.id));
     // Taken back by the DM. As for a party heal, only a copy with the record of applying
     // it has anything to reverse, and one device claims that; if no save has it 20 seconds
     // later (settled), any device with such a copy does it.
@@ -41537,6 +41562,7 @@ const cfCloud = (() => {
       });
       nudgeHero(ev.to_hero);
     }
+    held && kick(1e3);
     emit();
   }
   // Send a hero's kept initiative roll. The map may have a total already; what
@@ -42958,7 +42984,7 @@ function bj({
       l.jsxs("p", {
         className: "cf-ver muted tiny",
         children: [
-          "Herobinder v1.23 · part of ",
+          "Herobinder v1.24 · part of ",
           l.jsx("a", { href: "https://guildbinder.github.io/", target: "_blank", rel: "noopener", children: "Guildbinder" }),
         ],
       }),
