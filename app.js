@@ -40901,6 +40901,7 @@ const cfCloud = (() => {
     timer = 0,
     soon = 0, // when the sync asked for with kick(ms) is due
     err = null,
+    auto = new Map(), // see mutAuto
     hold = !1,
     notes = [],
     watch = null,
@@ -41074,7 +41075,8 @@ const cfCloud = (() => {
           try {
             await api("cf_save", { p_profile: me(), p_id: h.id, p_base_rev: -1, p_data: await toWire(cur) });
           } catch {}
-        note(
+        // Not when all that's lost was applied by the app itself: that's repaired.
+        (next && auto.get(h.id)?.has(hk(cur))) || note(
           next
             ? `${nameOf(next)} was changed on another device at the same time. Your edits are kept in its History.`
             : `${nameOf(cur)} was deleted on another device. Your last edits are kept in its History.`,
@@ -41217,13 +41219,26 @@ const cfCloud = (() => {
   // or it comes back (declined, cancelled, 24 hours), claimed so it can't come
   // back twice.
   const heroOf = (id) => get().find((c) => c.id === id);
-  const mut = (id, f) => {
+  const mut = (id, f, then) => {
     let done = !1;
     put((cs) =>
-      cs.map((c) => (c.id === id ? ((done = !0), { ...f(c), updatedAt: new Date().toISOString() }) : c)),
+      cs.map((c) => {
+        if (c.id !== id) return c;
+        done = !0;
+        const n = { ...f(c), updatedAt: new Date().toISOString() };
+        return (then?.(c, n), n);
+      }),
     );
     return (kick(400), done);
   };
+  // The same for a change the app makes by itself: from the DM or a party, or a repair.
+  // auto has the copies that differ from the saved one only by such changes.
+  const mutAuto = (id, f) =>
+    mut(id, f, (c, n) => {
+      const k = hk(c),
+        clean = st.sent[id] === k;
+      if (clean || auto.get(id)?.has(k)) auto.set(id, new Set([...(auto.get(id) || []), hk(n)].slice(-20)));
+    });
   const maxOf = (c) => {
     try {
       return hl(c).maxHp.value;
@@ -41395,7 +41410,7 @@ const cfCloud = (() => {
       const p2 = cfEndFx(p, held, "concentration ended");
       const ended = p2.cfEnded || [];
       if (p2 === p && !ended.length) continue;
-      mut(c.id, (h) => ({ ...h, play: { ...cfEndFx(h.play || {}, held, "concentration ended"), cfEnded: [] } }));
+      mutAuto(c.id, (h) => ({ ...h, play: { ...cfEndFx(h.play || {}, held, "concentration ended"), cfEnded: [] } }));
       for (const e of ended) {
         const key = (e.dir + e.ref).slice(0, 64);
         if (!e.to || st.outbox.some((o) => o.key === key) || st.sentIds[key]) continue;
@@ -41476,7 +41491,7 @@ const cfCloud = (() => {
           continue;
         }
         let rec;
-        mut(ev.to_hero, (c) => {
+        mutAuto(ev.to_hero, (c) => {
           const x = applyHP(c, ev);
           return ((rec = x.rec), x.c);
         });
@@ -41491,7 +41506,7 @@ const cfCloud = (() => {
         if (!heroOf(ev.to_hero)) continue;
         const r = await claim(ev.id, "apply");
         if (!r.ok) continue;
-        mut(ev.to_hero, (c) => applyBuff(c, ev));
+        mutAuto(ev.to_hero, (c) => applyBuff(c, ev));
         (toast({ ev: ev.id, hero: ev.to_hero, msg: `${ev.from_name} put ${ev.payload?.name || "an effect"} on ${ev.to_name}${ev.payload?.note ? `: ${ev.payload.note}` : ""}.`, ttl: 8e3 }), nudgeHero(ev.to_hero));
       } else if (ev.to_me && ev.status === "pending" && ev.kind === "buff_end") {
         const c = heroOf(ev.to_hero);
@@ -41504,7 +41519,7 @@ const cfCloud = (() => {
         const r = await claim(ev.id, "apply");
         if (!r.ok || !here) continue;
         const keeper = !!c.play?.cfKeep?.[ref];
-        mut(ev.to_hero, (h) => endBuff(h, ref));
+        mutAuto(ev.to_hero, (h) => endBuff(h, ref));
         const why = ev.payload?.why ? ` (${ev.payload.why})` : "";
         toast({
           ev: ev.id,
@@ -41524,7 +41539,7 @@ const cfCloud = (() => {
           hp && (lost[ev.to_hero] = !0);
           continue;
         }
-        (mut(ev.to_hero, (c) => reverseHP(c, ev.id)),
+        (mutAuto(ev.to_hero, (c) => reverseHP(c, ev.id)),
           toast({ ev: ev.id, hero: ev.to_hero, msg: `${ev.from_name}'s ${ev.kind === "heal" ? "healing" : ev.kind === "buff" ? ev.payload?.name || "buff" : "temporary HP"} on ${ev.to_name} was undone.`, ttl: 8e3 }),
           nudgeHero(ev.to_hero));
       } else if (ev.to_me && ev.status === "pending" && ev.kind === "give") {
@@ -41566,7 +41581,7 @@ const cfCloud = (() => {
         continue;
       }
       let c;
-      mut(ev.to_hero, (h) => (c = takeBack(h, ev)));
+      mutAuto(ev.to_hero, (h) => (c = takeBack(h, ev)));
       const d = c?.play.deathSaves;
       toast({
         ev: ev.id,
@@ -41622,7 +41637,7 @@ const cfCloud = (() => {
     if (!r.ok) return r;
     let x;
     if (ev.kind === "condition") {
-      mut(ev.to_hero, (c) => (x = applyCond(c, ev)).c);
+      mutAuto(ev.to_hero, (c) => (x = applyCond(c, ev)).c);
       // Shorter than for damage, and only the latest for each condition: the chips show where it stands.
       x?.msg &&
         toast({
@@ -41635,7 +41650,7 @@ const cfCloud = (() => {
       nudgeHero(ev.to_hero);
       return r;
     }
-    mut(ev.to_hero, (c) => (x = applyHP(c, ev)).c);
+    mutAuto(ev.to_hero, (c) => (x = applyHP(c, ev)).c);
     toast({ ev: ev.id, hero: ev.to_hero, msg: `${cfTableLine(ev)}.${x?.msg ? " " + x.msg : ""}`, ttl: 6e4 });
     nudgeHero(ev.to_hero);
     return r;
@@ -41650,7 +41665,7 @@ const cfCloud = (() => {
     for (const ev of list) {
       const c = heroOf(ev.to_hero);
       if (!c || c.play?.cfApplied?.[ev.id]) continue;
-      mut(ev.to_hero, (h) => (h.play?.cfApplied?.[ev.id] ? h : (ev.kind === "condition" ? applyCond : applyHP)(h, ev).c));
+      mutAuto(ev.to_hero, (h) => (h.play?.cfApplied?.[ev.id] ? h : (ev.kind === "condition" ? applyCond : applyHP)(h, ev).c));
     }
   }
   // Put each hero's effects and kept-up buffs right against the buffs the server
@@ -41673,7 +41688,7 @@ const cfCloud = (() => {
         kdrop = Object.keys(keep).filter((k) => !on.has(k) && !waiting(k)),
         kadd = list.filter((b) => b.from === c.id && !keep[b.ref] && !ended.has(b.ref) && !waiting("c" + b.ref) && !st.sentIds["c" + b.ref]);
       if (!drop.length && !add.length && !kdrop.length && !kadd.length) continue;
-      mut(c.id, (h) => {
+      mutAuto(c.id, (h) => {
         const hp = h.play || {},
           k2 = { ...(hp.cfKeep || {}) };
         kdrop.forEach((k) => delete k2[k]);

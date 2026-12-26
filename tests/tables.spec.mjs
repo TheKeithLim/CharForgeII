@@ -2097,6 +2097,40 @@ test("a hit is saved within a second or so, and typing still waits for a pause",
   await poll(rev).toBe(was + 1);
 });
 
+test("a clash says the player's edits are in the History only when there were any", async ({ browser }) => {
+  const { t, a, max } = await fight(browser, "xh"),
+    said = a.page.getByText("changed on another device at the same time"),
+    clashes = () => Number(sql(`select count(*) from cf_versions where hero_id = '${a.h}' and kind = 'conflict'`));
+  await a.page.waitForTimeout(5000); // its own save after opening
+  let slow = 0;
+  await a.page.route("**/rpc/cf_save", async (r) => (await new Promise((ok) => setTimeout(ok, slow)), r.fallback()));
+  // The device applies a hit; before it has saved, another device saves the hero.
+  const clash = async (edit) => {
+    slow = 3000;
+    const n = clashes(),
+      { id } = await t.hp(a.h, "damage", 2);
+    await wake(a.page);
+    await poll(() => evOf(id).status).toBe("applied");
+    await edit?.();
+    await save(a, a.h, { mark: tag() });
+    await poll(clashes).toBe(n + 1);
+    slow = 0;
+    await a.page.waitForTimeout(500);
+    return id;
+  };
+  const id = await clash();
+  await expect(said).toHaveCount(0);
+  // The hit is lost with that copy, and then repaired.
+  sql(`update cf_events set applied_at = now() - interval '1 minute' where id = ${id}`);
+  await poll(async () => (await wake(a.page), hpOf(a.h).hp)).toBe(max - 2);
+  await a.page.waitForTimeout(1500);
+  await a.page.goto(`./#/build/${a.h}/details`);
+  await expect(said).toHaveCount(0);
+  // With an edit by the player as well, it's said.
+  await clash(() => a.page.getByLabel(/Character name/).fill("Borso"));
+  await expect(said).toHaveCount(1);
+});
+
 test("three undos sent together at 0 HP end where it started, on both devices", async ({ browser }) => {
   const { t, a, hit, two, both, slow } = await pair(browser, "xc", () => 3);
   const all = [await hit(5, "heal"), await hit(5), await hit(5)];
