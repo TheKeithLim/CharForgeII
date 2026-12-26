@@ -1214,7 +1214,7 @@ end $$;
 -- What comes from DM tables is under its own names, so that versions of the app
 -- that don't know about damage never see it: tables (where your heroes are),
 -- table_invites, table_events (HP), table_undos (HP changes taken back), table_conditions, table_initiative,
--- taken (changes a device has just applied), asks (heroes wanting to join a party you run) and blocked (tables you take no invites from).
+-- taken and undoing (changes and undos a device is busy with), asks (heroes wanting to join a party you run) and blocked (tables you take no invites from).
 create or replace function public.cf_inbox(p_profile uuid) returns json
 language plpgsql security definer set search_path = public, pg_temp as $$
 begin
@@ -1304,6 +1304,20 @@ begin
        and case when e.saved_at is null then e.applied_at >= now() - interval '20 seconds'
                 when e.saved_at > now() - interval '1 minute' then coalesce(h.data->'play'->'cfApplied' ? e.id::text, false)
                 else false end), '[]'::json),
+    -- The same for changes being reversed: claimed up to 20 seconds ago and in no save,
+    -- or reversed in a recent one. A device whose copy still has the change unreversed
+    -- leaves the hero's other changes until then. (A party send's record goes when it's
+    -- reversed; a table change's is marked.)
+    'undoing', coalesce((
+    select json_agg(json_build_object('id', e.id, 'hero', e.to_hero) order by e.id)
+      from public.cf_heroes h
+      join public.cf_events e on e.to_hero = h.id and e.status = 'undone'
+     where h.profile_id = p_profile and not h.deleted
+       and e.kind in ('damage', 'heal', 'temp_hp') and e.applied_at is not null
+       and e.settled_at > now() - interval '80 seconds'
+       and (e.settled_at >= now() - interval '20 seconds'
+            or not coalesce(h.data->'play'->'cfApplied' ? e.id::text
+                            and not coalesce(h.data->'play'->'cfApplied'->(e.id::text) ? 'u', false), false))), '[]'::json),
     -- The same as table_events for conditions, which are dropped after 24 hours.
     'table_conditions', coalesce((
     select json_agg(x order by x.id) from (
@@ -1342,7 +1356,7 @@ begin
     'events', coalesce((
     select json_agg(x order by x.id) from (
       select e.id, e.kind, e.status, e.created_at, e.applied_at, e.from_hero, e.to_hero, e.payload, e.party_id,
-             e.client_key,
+             e.client_key, e.settled_at is not null as settled,
              -- For a buff_end: where the buff it ends stands (pending, applied, ...).
              case when e.kind = 'buff_end' then (
                select b.status from public.cf_events b
@@ -1358,7 +1372,12 @@ begin
         join public.cf_heroes ht on ht.id = e.to_hero
        where e.kind in ('heal', 'temp_hp', 'give', 'buff', 'buff_end') and e.table_id is null
          and ((ht.profile_id = p_profile and not ht.deleted
-               and (e.status = 'pending' or (e.status = 'undone' and e.applied_at is not null and e.settled_at is null)))
+               and (e.status = 'pending' or (e.status = 'undone' and e.applied_at is not null and e.settled_at is null)
+                    -- Or a device claimed the undo over 20 seconds ago (settled), and the
+                    -- saved copy still has the change.
+                    or (e.status = 'undone' and e.kind in ('heal', 'temp_hp') and e.applied_at is not null
+                        and e.settled_at < now() - interval '20 seconds' and e.settled_at > now() - interval '1 hour'
+                        and ht.data->'play'->'cfApplied' ? e.id::text)))
            or (hf.profile_id = p_profile and e.kind = 'give' and e.status <> 'pending' and e.settled_at is null))
        order by e.id
        limit 100) x), '[]'::json),

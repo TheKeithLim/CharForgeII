@@ -1195,6 +1195,31 @@ test("a profile's devices see which changes another one has just taken, until a 
   expect((await taken(a)).map((x) => x.id)).toEqual([off]);
 });
 
+test("a profile's devices see which undos another one is busy with, until a while after the save", async () => {
+  const t = await dm(),
+    a = await prof("ob", "Bors"),
+    b = await prof("oc", "Bren");
+  await sit(t, a);
+  const busy = async (p) => (await inbox(p)).undoing,
+    k = ek(),
+    d = (await t.hp(a.h, "damage", 5, k)).id;
+  await claim(a, d);
+  await save(a, a.h, { cfApplied: { [d]: { k: "damage" } } });
+  await t.undo(a.h, k);
+  expect(await busy(a)).toEqual([]); // nobody has it yet
+  await claim(a, d, "settle");
+  expect(await busy(a)).toEqual([{ id: d, hero: a.h }]);
+  expect(await busy(b)).toEqual([]);
+  const ago = (n) => sql(`update cf_events set settled_at = now() - interval '${n} seconds' where id = ${d}`);
+  ago(21); // in no save: any device may do it now
+  expect(await busy(a)).toEqual([]);
+  expect((await inbox(a)).table_undos.map((x) => [x.id, x.settled])).toEqual([[d, true]]);
+  await save(a, a.h, { cfApplied: { [d]: { k: "damage", u: 1 } } });
+  expect(await busy(a)).toEqual([{ id: d, hero: a.h }]);
+  ago(81);
+  expect(await busy(a)).toEqual([]);
+});
+
 // ---- On the sheet ----
 
 async function heroOn(browser, base, heroName, opts = PC) {
@@ -1667,7 +1692,7 @@ test("before the database is updated, the sheet shows nothing about tables and h
     b = await prof("bi", "Aria"),
     p = await start(b);
   await a.page.route(`${CLOUD}/rest/v1/rpc/cf_inbox`, async (r) => {
-    const { tables, table_invites, table_events, table_conditions, table_initiative, table_undos, taken, asks, blocked, ...old } = await (await r.fetch({ url: `${PGRST}/rpc/cf_inbox` })).json();
+    const { tables, table_invites, table_events, table_conditions, table_initiative, table_undos, taken, undoing, asks, blocked, ...old } = await (await r.fetch({ url: `${PGRST}/rpc/cf_inbox` })).json();
     return r.fulfill({ json: old });
   });
   await joinParty(b.id, p.id, a.id, a.h);
@@ -2008,6 +2033,159 @@ test("a party heal waits for a hit another device has just taken, and an older d
   await t.hp(a.h, "damage", 4);
   await heal(1);
   await poll(async () => (await wake(a.page), hpOf(a.h).hp)).toBe(max - 6);
+});
+
+// Undos with two devices open. The first device's saves are slow, so the other one
+// looks while the first is still busy.
+const evAt = (id) => JSON.parse(sql(`select json_build_object('settled', settled_at, 'saved', saved_at) from cf_events where id = ${id}`));
+const localHp = async (page, h) => (await storage(page, CHARS)).find((c) => c.id === h).play.hp;
+async function pair(browser, base, hp) {
+  const f = await fight(browser, base),
+    two = await second(browser, f.a);
+  await f.set({ hp: hp(f.max) });
+  const both = (want, ms = 10_000) => poll(async () => [hpOf(f.a.h).hp, await localHp(f.a.page, f.a.h), await localHp(two, f.a.h)], ms).toEqual([want, want, want]);
+  return {
+    ...f, two, both,
+    // Both have what happened so far; from here the first device saves slowly.
+    slow: async (want) => {
+      await wake(two);
+      await both(want);
+      await two.waitForTimeout(1000);
+      await f.a.page.route("**/rpc/cf_save", async (r) => (await new Promise((ok) => setTimeout(ok, 1500)), r.fallback()));
+    },
+  };
+}
+for (const [what, want] of [["a second undo", 2], ["a new hit", 8]])
+  test(`${what} waits for an undo another device is busy with`, async ({ browser }) => {
+    const { t, a, max, hit, two, both, slow } = await pair(browser, "xa", (m) => m - 2);
+    const h = await hit(5, "heal"),
+      d = await hit(5);
+    await slow(max - 5);
+    await t.undo(a.h, h.k);
+    await wake(a.page);
+    await poll(() => evAt(h.id).settled).not.toBeNull();
+    want === 2 ? await t.undo(a.h, d.k) : await t.hp(a.h, "damage", 1);
+    await wake(two);
+    await both(max - want);
+  });
+
+test("an undo waits for a hit another device is busy with", async ({ browser }) => {
+  const { t, a, max, hit, two, both, slow } = await pair(browser, "xb", () => null);
+  const d = await hit(5);
+  await slow(max - 5);
+  const e = await t.hp(a.h, "damage", 2);
+  await wake(a.page);
+  await poll(() => evOf(e.id).status).toBe("applied");
+  await t.undo(a.h, d.k);
+  await wake(two);
+  await both(max - 2);
+});
+
+test("a hit is saved within a second or so, and typing still waits for a pause", async ({ browser }) => {
+  const { t, a, max } = await fight(browser, "xg");
+  await a.page.waitForTimeout(5000); // its own save after opening
+  const e = await t.hp(a.h, "damage", 5);
+  await wake(a.page);
+  await poll(() => evOf(e.id).saved_at, 2500).not.toBeNull();
+  expect(hpOf(a.h).hp).toBe(max - 5);
+  await a.page.goto(`./#/build/${a.h}/details`);
+  const rev = () => Number(sql(`select rev from cf_heroes where id = '${a.h}'`)),
+    was = rev(),
+    name = a.page.getByLabel(/Character name/);
+  for (const x of ["Bo", "Bor", "Borso"]) (await name.fill(x), await a.page.waitForTimeout(1500));
+  expect(rev()).toBe(was);
+  await poll(rev).toBe(was + 1);
+});
+
+test("a clash says the player's edits are in the History only when there were any", async ({ browser }) => {
+  const { t, a, max } = await fight(browser, "xh"),
+    said = a.page.getByText("changed on another device at the same time"),
+    clashes = () => Number(sql(`select count(*) from cf_versions where hero_id = '${a.h}' and kind = 'conflict'`));
+  await a.page.waitForTimeout(5000); // its own save after opening
+  let slow = 0;
+  await a.page.route("**/rpc/cf_save", async (r) => (await new Promise((ok) => setTimeout(ok, slow)), r.fallback()));
+  // The device applies a hit; before it has saved, another device saves the hero.
+  const clash = async (edit) => {
+    slow = 3000;
+    const n = clashes(),
+      { id } = await t.hp(a.h, "damage", 2);
+    await wake(a.page);
+    await poll(() => evOf(id).status).toBe("applied");
+    await edit?.();
+    await save(a, a.h, { mark: tag() });
+    await poll(clashes).toBe(n + 1);
+    slow = 0;
+    await a.page.waitForTimeout(500);
+    return id;
+  };
+  const id = await clash();
+  await expect(said).toHaveCount(0);
+  // The hit is lost with that copy, and then repaired.
+  sql(`update cf_events set applied_at = now() - interval '1 minute' where id = ${id}`);
+  await poll(async () => (await wake(a.page), hpOf(a.h).hp)).toBe(max - 2);
+  await a.page.waitForTimeout(1500);
+  await a.page.goto(`./#/build/${a.h}/details`);
+  await expect(said).toHaveCount(0);
+  // With an edit by the player as well, it's said.
+  await clash(() => a.page.getByLabel(/Character name/).fill("Borso"));
+  await expect(said).toHaveCount(1);
+});
+
+test("three undos sent together at 0 HP end where it started, on both devices", async ({ browser }) => {
+  const { t, a, hit, two, both, slow } = await pair(browser, "xc", () => 3);
+  const all = [await hit(5, "heal"), await hit(5), await hit(5)];
+  await slow(0);
+  await Promise.all([...all.map((e) => t.undo(a.h, e.k)), wake(a.page), wake(two)]);
+  await Promise.all([wake(a.page), wake(two)]);
+  await both(3);
+});
+
+test("a device that claimed an undo and never comes back holds nothing up for long; nor does an older database", async ({ browser }) => {
+  const { t, a, max, hit } = await fight(browser, "xd");
+  const d = await hit(5);
+  a.page.context().cfOffline = true;
+  await t.undo(a.h, d.k);
+  await claim(a, d.id, "settle");
+  const e = (await t.hp(a.h, "damage", 1)).id;
+  a.page.context().cfOffline = false;
+  await wake(a.page);
+  await a.page.waitForTimeout(1500);
+  expect(evOf(e).status).toBe("pending");
+  sql(`update cf_events set settled_at = now() - interval '21 seconds' where id = ${d.id}`);
+  // Nobody wakes it: it looks again by itself.
+  await poll(() => hpOf(a.h).hp, 6000).toBe(max - 1);
+  // Without the list, undos and hits go on as before.
+  await a.page.route("**/rpc/cf_inbox", async (r) => {
+    const { undoing, ...old } = await (await r.fetch({ url: `${PGRST}/rpc/cf_inbox` })).json();
+    return r.fulfill({ json: old });
+  });
+  const x = await hit(3);
+  await t.undo(a.h, x.k);
+  await t.hp(a.h, "damage", 1);
+  await poll(async () => (await wake(a.page), hpOf(a.h).hp)).toBe(max - 2);
+});
+
+test("an undone party heal that was claimed and never saved holds up a hit, and is then reversed", async ({ browser }) => {
+  const { t, a, max, set } = await fight(browser, "xe"),
+    b = await prof("xf", "Bren");
+  await joinParty(b.id, (await start(b)).id, a.id, a.h);
+  await set({ hp: max - 6 });
+  const h = (await rpc("cf_send", { p_profile: b.id, p_from: b.h, p_to: a.h, p_kind: "heal", p_payload: { amount: 4 }, p_key: `pl_${tag()}${tag()}` })).body.id;
+  await wake(a.page);
+  await poll(() => hpOf(a.h).hp).toBe(max - 2);
+  a.page.context().cfOffline = true;
+  expect((await claim(b, h, "undo")).ok).toBe(true);
+  expect((await claim(a, h, "settle")).ok).toBe(true);
+  const e = (await t.hp(a.h, "damage", 1)).id;
+  a.page.context().cfOffline = false;
+  await wake(a.page);
+  await a.page.waitForTimeout(1500);
+  expect(evOf(e).status).toBe("pending");
+  sql(`update cf_events set settled_at = now() - interval '21 seconds' where id = ${h}`);
+  await poll(() => hpOf(a.h).hp, 6000).toBe(max - 7);
+  await wake(a.page);
+  await a.page.waitForTimeout(1500);
+  expect(hpOf(a.h).hp).toBe(max - 7); // once
 });
 
 test("the DM ending concentration does what End it does, on other heroes too, but not to a newer spell", async ({ browser }) => {
