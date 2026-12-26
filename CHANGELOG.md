@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.26 — 2026-12-26
+
+### Undo with two devices open
+- When the DM took back two changes together, or took one back and sent another, two open devices could each do a part. The hero then showed the wrong HP for up to a minute. One device now waits until it has what the other did.
+- Undoing a party member's healing or temporary HP could be lost for good in the same way, or when the device doing it closed. It's now done by the next device that's open.
+- Database: run `supabase/schema.sql` again for the full fix. Reload the sheet on every device.
+
 ## v1.25 — 2026-12-26
 
 ### Your other devices catch up in seconds

@@ -40899,6 +40899,7 @@ const cfCloud = (() => {
     busy = null,
     again = !1,
     timer = 0,
+    soon = 0, // when the sync asked for with kick(ms) is due
     err = null,
     hold = !1,
     notes = [],
@@ -41441,19 +41442,21 @@ const cfCloud = (() => {
       ...(res?.hp || []).map((e) => ({ ...e, fix: !0 })),
     ].sort((a, b) => a.id - b.id);
     // Another device may have an earlier change that isn't in this copy of the hero yet
-    // (taken), or have just won one from this device (lost). The hero's later changes
-    // then wait for the next sync.
+    // (taken), be reversing one (undoing), or have just won one from this device (lost).
+    // The hero's later changes then wait for the next sync, and so does any undo.
     const lost = {},
-      waits = (ev) => {
-        const w =
-          lost[ev.to_hero] ||
-          (res?.taken || []).some(
-            (t) =>
-              t.hero === ev.to_hero &&
-              t.id < ev.id &&
-              !(t.condition && t.condition === ev.payload?.condition) &&
-              !heroOf(t.hero)?.play?.cfApplied?.[t.id],
-          );
+      waits = (ev, undo) => {
+        const recs = heroOf(ev.to_hero)?.play?.cfApplied || {},
+          w =
+            lost[ev.to_hero] ||
+            (res?.taken || []).some(
+              (t) =>
+                t.hero === ev.to_hero &&
+                (undo || t.id < ev.id) &&
+                !(t.condition && t.condition === ev.payload?.condition) &&
+                !recs[t.id],
+            ) ||
+            (res?.undoing || []).some((t) => t.hero === ev.to_hero && t.id !== ev.id && recs[t.id] && !recs[t.id].u);
         return (w && (held = !0), w);
       };
     let held = !1;
@@ -41514,8 +41517,13 @@ const cfCloud = (() => {
         // Only a device that has the record of applying it can reverse it (another
         // one may not have that copy of the hero yet; it will after a sync).
         if (!heroOf(ev.to_hero)?.play?.cfApplied?.[ev.id]) continue;
-        const r = await claim(ev.id, "settle");
-        if (!r.ok) continue;
+        const hp = ev.kind !== "buff";
+        if (hp && waits(ev, !0)) continue;
+        // settled: claimed over 20 seconds ago, and no save has it.
+        if (!ev.settled && !(await claim(ev.id, "settle")).ok) {
+          hp && (lost[ev.to_hero] = !0);
+          continue;
+        }
         (mut(ev.to_hero, (c) => reverseHP(c, ev.id)),
           toast({ ev: ev.id, hero: ev.to_hero, msg: `${ev.from_name}'s ${ev.kind === "heal" ? "healing" : ev.kind === "buff" ? ev.payload?.name || "buff" : "temporary HP"} on ${ev.to_name} was undone.`, ttl: 8e3 }),
           nudgeHero(ev.to_hero));
@@ -41552,7 +41560,11 @@ const cfCloud = (() => {
     // later (settled), any device with such a copy does it.
     for (const ev of res?.table_undos || []) {
       const rec = heroOf(ev.to_hero)?.play?.cfApplied?.[ev.id];
-      if (!rec || rec.u || (!ev.settled && !(await claim(ev.id, "settle")).ok)) continue;
+      if (!rec || rec.u || waits(ev, !0)) continue;
+      if (!ev.settled && !(await claim(ev.id, "settle")).ok) {
+        lost[ev.to_hero] = !0;
+        continue;
+      }
       let c;
       mut(ev.to_hero, (h) => (c = takeBack(h, ev)));
       const d = c?.play.deathSaves;
@@ -41734,8 +41746,14 @@ const cfCloud = (() => {
     })();
     return busy;
   }
-  function kick(ms = 4000) {
-    (clearTimeout(timer), (timer = setTimeout(sync, ms)));
+  // Sync in a while. Without a time it's for an edit, and waits for a pause in the
+  // typing; that never puts off a sync asked for sooner (a change from the DM, say,
+  // is an edit too, and is saved at once).
+  function kick(ms) {
+    const at = Date.now() + (ms ?? 4000);
+    if (ms == null && soon > Date.now() && soon < at) return;
+    soon = ms == null ? 0 : at;
+    (clearTimeout(timer), (timer = setTimeout(sync, ms ?? 4000)));
   }
   if (typeof window < "u") {
     (setInterval(() => document.visibilityState === "visible" && sync(), 30000),
@@ -42989,7 +43007,7 @@ function bj({
       l.jsxs("p", {
         className: "cf-ver muted tiny",
         children: [
-          "Herobinder v1.25 · part of ",
+          "Herobinder v1.26 · part of ",
           l.jsx("a", { href: "https://guildbinder.github.io/", target: "_blank", rel: "noopener", children: "Guildbinder" }),
         ],
       }),
