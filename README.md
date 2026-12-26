@@ -67,7 +67,8 @@ The tests (in `tests/`) cover the things that have broken before:
 - WCAG AA contrast in light and dark
 - layout at desktop and phone widths
 - the offline cache and the update prompt
-- online profiles (`tests/cloud.spec.mjs`): two devices on one profile,
+- online profiles (`tests/cloud.spec.mjs`): two devices on one profile, a save
+  reaching the other one in seconds,
   switching profiles, viewing (not changing) another profile's heroes,
   clashing edits, history and restore, deleting and restoring heroes and
   profiles, and what the public key can't do
@@ -115,7 +116,8 @@ what new heroes start with.
 
 Optional. Each player makes a profile (just a name, no password) and picks it
 on each of their devices with the ☁ Profiles button in the header, which then shows the profile's name. Their heroes are stored in that
-profile and appear on every device that uses it. Heroes made before picking a
+profile and appear on every device that uses it; a change saved on one shows on the
+others within a few seconds while they're open. Heroes made before picking a
 profile are added to it. Each device keeps its own copy, so the app works
 offline and syncs when it can. Without a profile, heroes stay in that browser
 only.

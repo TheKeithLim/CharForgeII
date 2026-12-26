@@ -6,7 +6,7 @@ import { test, expect } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { CHARS, PHONE, storage, view, contrastFailures } from "./helpers.mjs";
-import { PGRST, DB, CLOUD, device, rpc, sql, uniq, cleanup, offline, useProfile, profileId, heroesOf, rtPump, rtListening, join as joinParty } from "./cloud/helpers.mjs";
+import { PGRST, DB, CLOUD, device, rpc, sql, uniq, cleanup, offline, useProfile, profileId, heroesOf, rtPump, rtListening, rtSent, join as joinParty } from "./cloud/helpers.mjs";
 
 test.skip(!PGRST || !DB, "needs the local Supabase stand-in (CF_PGRST, CF_DB_URL, CF_JWT_SECRET)");
 test.describe.configure({ timeout: 120_000 });
@@ -1882,6 +1882,34 @@ test("damage and a condition sent together both apply", async ({ browser }) => {
   expect([max - 3, max - 5]).toContain(hp);
   expect(condsOf(a.h).sort()).toEqual(["poisoned", "prone"]);
 });
+
+for (const inParty of [false, true])
+  test(`a hit one device applies shows on the other in seconds, ${inParty ? "through the party's channel" : "with no party"}`, async ({ browser }) => {
+    const { t, a, max } = await fight(browser, "iv"),
+      topic = "realtime:cf-user-" + sql(`select topic from cf_profiles where id = '${a.id}'`);
+    if (inParty) {
+      const b = await prof("iw", "Bren");
+      await joinParty(b.id, (await start(b)).id, a.id, a.h);
+      await wake(a.page);
+    }
+    const two = await second(browser, a);
+    await poll(() => rtListening(inParty ? "cf-party-" + partyOf(a.h) : topic.slice(9))).toBe(true);
+    await two.waitForTimeout(1500);
+    const n = rtSent.length,
+      own = () => rtSent.slice(n).filter((m) => m.topic === topic).length;
+    // Only the first device hears of the hit itself; the other has to hear of the save.
+    const e = await t.hp(a.h, "damage", 5);
+    await wake(a.page);
+    await poll(async () => (await storage(two, CHARS)).find((c) => c.id === a.h).play.hp, 8000).toBe(max - 5);
+    expect(evOf(e.id).saved_at).not.toBeNull();
+    await two.waitForTimeout(3000);
+    expect(own()).toBe(inParty ? 0 : 1);
+    // Deleting a hero tells no party, so it always goes through the profile's channel.
+    await a.page.evaluate(([k, id]) => localStorage.setItem(k, JSON.stringify(JSON.parse(localStorage.getItem(k)).filter((x) => x.id !== id))), [CHARS, a.h]);
+    await a.page.goto("./");
+    await a.page.reload();
+    await poll(async () => (await storage(two, CHARS)).some((c) => c.id === a.h), 8000).toBe(false);
+  });
 
 // One device takes the hit and is then slow, or gone; the other hears of the heal
 // that follows. At full HP the order matters: the heal has to come second.
