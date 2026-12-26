@@ -125,7 +125,7 @@ const cmd = async (page, text) => {
 };
 const hpOf = async (x) => {
   const c = await hero(x.page, x.id);
-  return c.play.hp;
+  return c?.play.hp; // a device just opened may not have the hero yet
 };
 const events = (to) => JSON.parse(sql(`select coalesce(json_agg(json_build_object('kind', kind, 'status', status, 'settled', settled_at is not null) order by id), '[]') from cf_events where to_hero = '${to}' and kind in ('heal','temp_hp','give')`));
 
